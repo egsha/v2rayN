@@ -94,6 +94,53 @@ public class CoreConfigSingboxTunTests : CoreConfigSingboxServiceTestsBase
     }
 
     [Test]
+    public async Task GenerateClientConfigContent_TunDefault_ShouldKeepStrictRouteFalse()
+    {
+        // R-07 / A-08 (аудит W09): Liberty-дефолт — strict_route=false. S3 требует,
+        // чтобы прямой маршрут оставался рабочим fallback; strict routing — неявный
+        // kill-switch, который Слушатель запретил включать.
+        var config = CoreConfigTestFactory.CreateConfig(ECoreType.sing_box);
+        config.TunModeItem.EnableTun = true;
+        await config.TunModeItem.StrictRoute.Should().BeFalse();
+        CoreConfigTestFactory.BindAppManagerConfig(config);
+        var node = CoreConfigTestFactory.CreateSocksNode(ECoreType.sing_box);
+        var context = CoreConfigTestFactory.CreateContext(config, node, ECoreType.sing_box) with
+        {
+            IsTunEnabled = true,
+        };
+
+        var result = new CoreConfigSingboxService(context).GenerateClientConfigContent();
+
+        await result.Success.Should().BeTrue().Because($"ret msg: {result.Msg}");
+        await result.Data!.ToString().Should().Contain("\"strict_route\": false");
+        var cfg = JsonUtils.Deserialize<SingboxConfig>(result.Data!.ToString())!;
+        var tun = cfg.inbounds.First(i => i.type == "tun");
+        await tun.strict_route.Should().BeEqualTo(false);
+    }
+
+    [Test]
+    public async Task GenerateClientConfigContent_TunStrictRouteOptIn_ShouldPassTrue()
+    {
+        // Опция остаётся доступной пользователю (UI): явное включение доходит до ядра.
+        var config = CoreConfigTestFactory.CreateConfig(ECoreType.sing_box);
+        config.TunModeItem.EnableTun = true;
+        config.TunModeItem.StrictRoute = true;
+        CoreConfigTestFactory.BindAppManagerConfig(config);
+        var node = CoreConfigTestFactory.CreateSocksNode(ECoreType.sing_box);
+        var context = CoreConfigTestFactory.CreateContext(config, node, ECoreType.sing_box) with
+        {
+            IsTunEnabled = true,
+        };
+
+        var result = new CoreConfigSingboxService(context).GenerateClientConfigContent();
+
+        await result.Success.Should().BeTrue().Because($"ret msg: {result.Msg}");
+        var cfg = JsonUtils.Deserialize<SingboxConfig>(result.Data!.ToString())!;
+        var tun = cfg.inbounds.First(i => i.type == "tun");
+        await tun.strict_route.Should().BeEqualTo(true);
+    }
+
+    [Test]
     public async Task GenerateClientConfigContent_TunEnabled_ShouldKeepEmbeddedTunRules()
     {
         // The embedded tun rules reject local-network noise (NetBIOS/mDNS, multicast).

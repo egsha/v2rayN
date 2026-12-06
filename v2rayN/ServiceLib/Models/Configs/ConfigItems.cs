@@ -135,7 +135,11 @@ public class TunModeItem
 {
     public bool EnableTun { get; set; }
     public bool AutoRoute { get; set; } = true;
-    public bool StrictRoute { get; set; } = true;
+    // R-07 (аудит W09, A-08): Liberty-дефолт — strict_route=false. S3 требует, чтобы
+    // прямой маршрут оставался рабочим fallback: strict routing делает сеть
+    // недоступной, если туннель поднят не полностью, — это и есть неявный kill-switch,
+    // который Слушатель запретил включать. Пользователь может включить опцию в UI.
+    public bool StrictRoute { get; set; } = false;
     public string Stack { get; set; }
     public int Mtu { get; set; }
     public bool EnableIPv6Address { get; set; }

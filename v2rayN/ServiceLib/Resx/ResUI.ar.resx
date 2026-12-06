@@ -1362,12 +1362,6 @@
   <data name="LvMemo" xml:space="preserve">
     <value>مذكرة الملاحظات</value>
   </data>
-  <data name="TbSettingsLinuxSudoPassword" xml:space="preserve">
-    <value>كلمة مرور sudo للنظام</value>
-  </data>
-  <data name="TbSettingsLinuxSudoPasswordTip" xml:space="preserve">
-    <value>يتم التحقق من كلمة المرور عبر سطر الأوامر. إذا تسبب خطأ في التحقق بتعطل التطبيق فأعد تشغيله. لن تُخزَّن كلمة المرور، ويجب إدخالها مجدداً بعد كل إعادة تشغيل.</value>
-  </data>
   <data name="TransportHeaderType5" xml:space="preserve">
     <value>وضع xhttp</value>
   </data>

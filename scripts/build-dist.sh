@@ -10,8 +10,9 @@
 #   tools/           CLI v2rayn-ctl + MCP stdio + unittest'ы (R5, только stdlib)
 #   share/srss/      место под SRS Liberty-«Auto» (G-07 кладёт файлы в packaging/srss/)
 #   share/sample/    канонический JSON Liberty-«Auto» (G-12)
-#   packaging/       unit, sudoers, srs-manifest.json, README (эта схема установки)
-#   scripts/         install.sh, uninstall.sh, smoke.sh
+#   packaging/       unit, sudoers, srs-manifest.json, core-manifest.json (A-16),
+#                    юниты отложенного отката (A-04), README (эта схема установки)
+#   scripts/         install.sh, uninstall.sh, smoke.sh, prefetch-srss.sh, rollback.sh + lib/
 #   VERSION, BUILD-INFO, SHA256SUMS (внутренний манифест всех файлов)
 #
 # Версия (в порядке приоритета): --version → файл repo/VERSION → git describe.
@@ -101,6 +102,41 @@ fi
 CORE_VERSION=$("$CORE_DIR/sing-box" version 2>/dev/null | head -n 1 || true)
 [[ -n $CORE_VERSION ]] || CORE_VERSION="sing-box (версия не определилась)"
 
+# A-16 (аудит W09): провенанс ядра. Раньше build-dist копировал sing-box из локального
+# каталога AUR-клиента и «доказывал» целостность внутренним SHA256SUMS, который
+# фиксировал уже скопированный байт: подмена каталога уезжала в архив. Теперь байты
+# сверяются с packaging/core-manifest.json (pinned sha256 + версия) и сборка падает
+# при любом расхождении — обновление ядра становится осознанным действием.
+verify_core_provenance() {
+    local manifest=$REPO/packaging/core-manifest.json
+    local file sha actual want_ver count=0
+    if [[ ! -f $manifest ]]; then
+        die "нет packaging/core-manifest.json: провенанс ядра не зафиксирован (A-16)"
+    fi
+    command -v jq >/dev/null || die "нужен jq для сверки packaging/core-manifest.json"
+    while IFS=$'\t' read -r file sha; do
+        [[ -n $file ]] || continue
+        [[ -f $CORE_DIR/$file ]] || die "в каталоге ядра нет $file (A-16): $CORE_DIR"
+        actual=$(sha256sum "$CORE_DIR/$file" | cut -d' ' -f1)
+        if [[ $actual != "$sha" ]]; then
+            die "sha256 $file не совпал с packaging/core-manifest.json (A-16):
+  ожидалось: $sha
+  получено:  $actual
+  Каталог ядра $CORE_DIR изменился (обновление AUR-клиента или подмена).
+  Если новое ядро действительно нужно — обновите packaging/core-manifest.json
+  осознанно (sha256 + version) и пересоберите дистрибутив."
+        fi
+        count=$((count + 1))
+    done < <(jq -r '.files[] | [.path, .sha256] | @tsv' "$manifest")
+    ((count > 0)) || die "packaging/core-manifest.json не описывает ни одного файла (A-16)"
+    want_ver=$(jq -r '.version // empty' "$manifest")
+    if [[ -n $want_ver && $CORE_VERSION != *"$want_ver"* ]]; then
+        die "версия ядра ('$CORE_VERSION') не совпадает с core-manifest.json ('$want_ver') — A-16"
+    fi
+    log "ядро: sha256 подтверждён core-manifest.json ($count файл(ов), sing-box $want_ver)"
+}
+verify_core_provenance
+
 # --- 4. Staging -------------------------------------------------------------
 STAGE_ROOT="$OUT_DIR/stage"
 STAGE="$STAGE_ROOT/v2rayn-liberty-$VERSION"
@@ -166,10 +202,18 @@ install -D -m 0644 \
     tar -xf -
 )
 
-for script in install.sh uninstall.sh smoke.sh prefetch-srss.sh; do
+for script in install.sh uninstall.sh smoke.sh prefetch-srss.sh rollback.sh; do
     [[ -f "$REPO/scripts/$script" ]] || die "нет scripts/$script"
     install -D -m 0755 "$REPO/scripts/$script" "$STAGE/scripts/$script"
 done
+# Общая библиотека проверок sudoers/unit (A-01/A-05): читается install.sh и uninstall.sh.
+install -D -m 0644 "$REPO/scripts/lib/v2rayn-validate.sh" "$STAGE/scripts/lib/v2rayn-validate.sh"
+
+# A-10 (аудит W09): в артефакте не должно быть файлов, которых нет в манифесте.
+# Python-байткод появляется от любого запуска tools/*.py, поэтому чистим весь stage,
+# а не только tools/ — иначе install.sh отвергнет дерево как «не равное артефакту».
+find "$STAGE" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+find "$STAGE" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/null || true
 
 printf '%s\n' "$VERSION" > "$STAGE/VERSION"
 COMMIT=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)

@@ -1338,12 +1338,6 @@
   <data name="LvMemo" xml:space="preserve">
     <value>Mémo</value>
   </data>
-  <data name="TbSettingsLinuxSudoPassword" xml:space="preserve">
-    <value>Mot de passe sudo système</value>
-  </data>
-  <data name="TbSettingsLinuxSudoPasswordTip" xml:space="preserve">
-    <value>Le mot de passe sera vérifié en ligne de commande. En cas d’échec ou de dysfonctionnement, redémarrez l’application. Il n’est pas stocké et doit être saisi à chaque redémarrage.</value>
-    </data>
   <data name="TransportHeaderType5" xml:space="preserve">
     <value>Mode XHTTP</value>
   </data>

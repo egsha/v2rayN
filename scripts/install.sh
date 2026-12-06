@@ -11,8 +11,12 @@
 # Гарантии:
 #   * --dry-run печатает план и НИЧЕГО не меняет (не требует root);
 #   * идемпотентность: повторный запуск даёт то же состояние (файлы перезаписываются);
-#   * бэкап затрагиваемых файлов в ~/.local/state/v2rayN-Liberty/backups/<timestamp>/;
-#   * sudoers проверяется `visudo -cf` ДО установки и после неё;
+#   * бэкап затрагиваемых файлов в /var/lib/v2rayn-liberty/backups/<timestamp>/
+#     (root:root 0700 — A-05: пользователь не может подменить то, что root вернёт в /etc);
+#   * sudoers проверяется `visudo -cf` И построчно с эталоном R-01, unit — по allowlist
+#     ключей/значений, файлы дистрибутива — по SHA256SUMS (A-01, A-10);
+#   * источник, владелец которого не root, отвергается без --allow-untrusted-source;
+#   * /opt/v2rayn-liberty принадлежит root и не доступен на запись группе/другим (A-02);
 #   * отказ при отсутствии root (кроме --dry-run и --root <sandbox>);
 #   * сбой на середине → автоматический откат к состоянию до запуска (см. on_error).
 #
@@ -26,6 +30,10 @@
 #                    (по умолчанию SUDO_USER, иначе текущий пользователь)
 #   --root DIR       DESTDIR-песочница: все пути с префиксом DIR, systemd не трогается
 #                    (для проверки идемпотентности/отката без установки в систему)
+#   --allow-untrusted-source
+#                    разрешить установку из дерева, владелец которого не root
+#                    (по умолчанию такой источник отвергается: A-01; содержимое
+#                    sudoers/unit при этом всё равно проверяется структурно)
 #   --no-seed-srss   не раскладывать офлайн-комплект SRS (G-07) в <данные>/bin/srss
 #   --prefetch-srss  после установки догрузить недостающие/обновлённые SRS из сети
 #                    (резерв; без сети — предупреждение, установка не ломается)
@@ -49,10 +57,16 @@ UNIT_NAME=v2rayn-core.service
 DATA_DIR_NAME=v2rayN-Liberty
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# Структурные проверки sudoers/unit (A-01, A-05) — общая библиотека с uninstall.sh.
+VALIDATE_LIB="$HERE/lib/v2rayn-validate.sh"
+[[ -f $VALIDATE_LIB ]] || { printf '[install] ОШИБКА: нет %s\n' "$VALIDATE_LIB" >&2; exit 1; }
+# shellcheck source=lib/v2rayn-validate.sh
+. "$VALIDATE_LIB"
 
 DRY_RUN=0
 SOURCE=""
 ROOT_PREFIX=""
+ALLOW_UNTRUSTED_SOURCE=0
 TARGET_USER=""
 TARGET_HOME=""
 TARGET_GROUP=""
@@ -92,6 +106,7 @@ while (($#)); do
         --source)  SOURCE=${2:?--source требует каталог}; shift 2 ;;
         --user)    TARGET_USER=${2:?--user требует имя}; shift 2 ;;
         --root)    ROOT_PREFIX=${2:?--root требует каталог}; shift 2 ;;
+        --allow-untrusted-source) ALLOW_UNTRUSTED_SOURCE=1; shift ;;
         --no-seed-srss)   SEED_SRSS=0; shift ;;
         --prefetch-srss)  PREFETCH_SRSS=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -130,7 +145,10 @@ R_CLI="$ROOT_PREFIX$CLI_PATH"
 DATA_DIR="$ROOT_PREFIX$TARGET_HOME/.local/share/$DATA_DIR_NAME"
 SRS_RUNTIME_DIR="$DATA_DIR/bin/srss"
 STATE_DIR="$ROOT_PREFIX$TARGET_HOME/.local/state/$DATA_DIR_NAME"
-BACKUP_ROOT="$STATE_DIR/backups"
+# A-05: бэкапы файлов /etc, которые uninstall затем вернёт ОТ ROOT, лежат в root-owned
+# каталоге вне контроля пользователя. Иначе подменённый бэкап sudoers/unit стал бы
+# root-установкой чужого правила (тот же класс, что A-01, только через uninstall).
+BACKUP_ROOT="$ROOT_PREFIX/var/lib/v2rayn-liberty/backups"
 BACKUP_DIR="$BACKUP_ROOT/$(date -u +%Y%m%dT%H%M%SZ)"
 [[ -e $BACKUP_DIR ]] && BACKUP_DIR="$BACKUP_DIR-$$"
 
@@ -180,11 +198,103 @@ resolve_source() {
 }
 resolve_source
 
+# --- 2a. Целостность дистрибутива: SHA256SUMS + отсутствие лишних файлов -----
+# A-01(3) и A-10 аудита W09: root ставит в /etc и /opt только то дерево, которое
+# совпадает с проверенным артефактом. Иначе `dist/stage` (или распакованный архив,
+# по которому успели прогнать tools/) приносит файлы вне манифеста — например,
+# __pycache__, которых нет в SHA256SUMS архива.
+manifest_paths() { sed -E 's/^[0-9a-f]{64} [ *]//' "$1"; }
+
+verify_payload_manifest() {
+    local manifest=$SOURCE/SHA256SUMS tmp extra count
+    if [[ ! -f $manifest ]]; then
+        if ((ALLOW_UNTRUSTED_SOURCE)); then
+            printf '  [install] ВНИМАНИЕ: в источнике нет SHA256SUMS — целостность не проверялась\n' >&2
+            return 0
+        fi
+        die "в источнике нет SHA256SUMS ($SOURCE): целостность дистрибутива не доказать.
+  Возьмите проверенный архив (dist/*.tar.gz + dist/SHA256SUMS) или явно разрешите
+  непроверенное дерево: --allow-untrusted-source"
+    fi
+    tmp=$(mktemp)
+    if ! (cd "$SOURCE" && LC_ALL=C sha256sum --strict -c SHA256SUMS) >"$tmp" 2>&1; then
+        printf '[install] ОШИБКА: файлы не совпадают с SHA256SUMS (%s):\n' "$SOURCE" >&2
+        grep -v ': OK$' "$tmp" | head -n 20 >&2 || true
+        rm -f "$tmp"
+        die "целостность дистрибутива нарушена — пересоберите: scripts/build-dist.sh"
+    fi
+    rm -f "$tmp"
+
+    extra=$(comm -13 \
+        <(manifest_paths "$manifest" | LC_ALL=C sort -u) \
+        <(cd "$SOURCE" && find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort -u) \
+        | sed '/^$/d' || true)
+    if [[ -n $extra ]]; then
+        count=$(printf '%s\n' "$extra" | wc -l)
+        if ((ALLOW_UNTRUSTED_SOURCE)); then
+            printf '  [install] ВНИМАНИЕ: %s лишних файл(ов) вне SHA256SUMS — ставятся как есть:\n' "$count" >&2
+        else
+            printf '[install] ОШИБКА: %s файл(ов) вне SHA256SUMS (A-10):\n' "$count" >&2
+        fi
+        printf '%s\n' "$extra" | head -n 10 | while IFS= read -r f; do printf '    %s\n' "$f" >&2; done
+        ((ALLOW_UNTRUSTED_SOURCE)) \
+            || die "дерево не равно проверенному артефакту: удалите лишние файлы или пересоберите dist"
+    fi
+    note "SHA256SUMS: $(wc -l <"$manifest") файлов, sha256 совпали, лишних файлов нет"
+}
+
+# A-14: unit и sudoers собраны под конкретного пользователя. Молча ставить их «для
+# другого» нельзя: служба и NOPASSWD-правило достались бы чужому имени.
+guard_target_user() {
+    local unit_user
+    unit_user=$(sed -n 's/^User=//p' "$SOURCE/packaging/v2rayn-core.service" | head -n 1)
+    [[ -n $unit_user ]] || die "в unit дистрибутива нет User="
+    if [[ $unit_user == root ]]; then
+        die "unit дистрибутива содержит User=root (A-03): конфиг пишет непривилегированный
+  пользователь, root-ядро применило бы его с root-правами. См. packaging/README.md §6."
+    fi
+    if [[ $TARGET_USER != "$unit_user" ]]; then
+        die "--user $TARGET_USER не поддерживается: unit и sudoers собраны для '$unit_user'.
+  Иначе установка молча создала бы службу и NOPASSWD-правило для '$unit_user' (A-14).
+  Шаблонизация unit/sudoers — W12; сейчас допустимо только --user $unit_user."
+    fi
+}
+
+# A-01(4): дерево, доступное на запись не-root, не может считаться доверенным
+# источником для root-инсталлятора — даже при структурных проверках ниже.
+source_trust_check() {
+    local bad
+    bad=$(find "$SOURCE" \( ! -user root -o -perm -g+w -o -perm -o+w \) -print -quit 2>/dev/null || true)
+    if [[ -z $bad ]]; then
+        note "источник:   root-owned, запись для группы/других закрыта"
+        return 0
+    fi
+    if ((ALLOW_UNTRUSTED_SOURCE)); then
+        printf '  [install] ВНИМАНИЕ: источник не root-owned (%s), разрешено --allow-untrusted-source;\n' "$bad" >&2
+        printf '            sudoers/unit проверены структурно, файлы — по SHA256SUMS\n' >&2
+        return 0
+    fi
+    if ((DRY_RUN)); then
+        printf '  [dry-run] ВНИМАНИЕ: источник не root-owned (%s);\n' "$bad" >&2
+        printf '            реальная установка потребует --allow-untrusted-source\n' >&2
+        return 0
+    fi
+    die "источник не root-owned: $bad
+  Root-инсталлятор берёт из него sudoers/unit — доверенным может быть только дерево,
+  распакованное root'ом, например:
+    sudo install -d -m 0755 /var/tmp/v2rayn-liberty
+    sudo tar -xzf dist/v2rayn-liberty-*.tar.gz -C /var/tmp/v2rayn-liberty --strip-components=1
+    sudo ./scripts/install.sh --source /var/tmp/v2rayn-liberty
+  Осознанный обход (своя сборка): --allow-untrusted-source"
+}
+
 validate_payload() {
     local f missing=0
     for f in app/v2rayN app/v2rayN.dll bin/sing_box/sing-box tools/v2rayn-ctl \
              tools/v2rayn_mcp/server.py packaging/v2rayn-core.service \
-             packaging/sudoers.d/90-v2rayn-liberty VERSION; do
+             packaging/sudoers.d/90-v2rayn-liberty scripts/uninstall.sh \
+             scripts/prefetch-srss.sh scripts/rollback.sh scripts/lib/v2rayn-validate.sh \
+             VERSION; do
         if [[ ! -e "$SOURCE/$f" ]]; then
             printf '[install] нет файла дистрибутива: %s\n' "$f" >&2
             missing=1
@@ -196,18 +306,24 @@ validate_payload() {
     [[ -f "$SOURCE/share/sample/custom_routing_liberty.json" ]] \
         || die "нет share/sample/custom_routing_liberty.json (G-12)"
 
-    local exec_count
-    exec_count=$(grep -c '^ExecStart=' "$SOURCE/packaging/v2rayn-core.service" || true)
-    [[ $exec_count == 1 ]] \
-        || die "в unit должно быть ровно одно ExecStart (sing-box-only, R-02); найдено: $exec_count"
-    grep -q "^ExecStart=$APP_DIR/bin/sing_box/sing-box " "$SOURCE/packaging/v2rayn-core.service" \
-        || die "ExecStart в unit не указывает на $APP_DIR/bin/sing_box/sing-box"
-    grep -q "$DATA_DIR_NAME/binConfigs" "$SOURCE/packaging/v2rayn-core.service" \
-        || die "unit читает не каталог данных $DATA_DIR_NAME"
+    verify_payload_manifest
+    guard_target_user
+
+    # A-01(1): sudoers устанавливается от root — сверяем СОДЕРЖИМОЕ с эталоном R-01
+    # (ровно три команды). visudo -cf проверяет только синтаксис и лишнюю строку
+    # `egsha ALL=(ALL) NOPASSWD: ALL` пропускает.
+    validate_sudoers_file "$SOURCE/packaging/sudoers.d/90-v2rayn-liberty" "$TARGET_USER" \
+        || die "sudoers дистрибутива не совпадает с эталоном R-01 (A-01): $SOURCE/packaging/sudoers.d/90-v2rayn-liberty"
+    # A-01(2): unit устанавливается от root — allowlist ключей, ровно один ExecStart,
+    # User/Group целевого пользователя, NoNewPrivileges, ровно две capability.
+    validate_unit_file "$SOURCE/packaging/v2rayn-core.service" \
+        "$TARGET_USER" "$TARGET_GROUP" "$APP_DIR" \
+        || die "unit дистрибутива не прошёл структурную проверку (A-01): $SOURCE/packaging/v2rayn-core.service"
 
     command -v visudo >/dev/null || die "visudo не найден: проверка sudoers невозможна"
     visudo -cf "$SOURCE/packaging/sudoers.d/90-v2rayn-liberty" >/dev/null 2>&1 \
         || die "sudoers дистрибутива не проходит visudo -cf"
+    source_trust_check
     VERSION=$(head -n 1 "$SOURCE/VERSION" | tr -d '[:space:]')
     [[ -n $VERSION ]] || die "пустой VERSION в дистрибутиве"
 }
@@ -322,6 +438,9 @@ on_error() {
     if ((${#SEEDED_SRS[@]})); then
         local srs_name
         for srs_name in "${SEEDED_SRS[@]}"; do
+            # A-05: имена приходят из install-state.json (user-writable) — только
+            # безопасный basename вида <tag>.srs, иначе rm -f по чужому пути.
+            srs_name_ok "$srs_name" || continue
             rm -f "$SRS_RUNTIME_DIR/$srs_name"
         done
         rmdir "$SRS_RUNTIME_DIR" 2>/dev/null || true
@@ -364,7 +483,9 @@ fi
 PREVIOUS_SEEDED_SRS=()
 if [[ -f $STATE_DIR/install-state.json ]]; then
     while IFS= read -r srs_name; do
-        [[ -n $srs_name ]] && PREVIOUS_SEEDED_SRS+=("$srs_name")
+        [[ -n $srs_name ]] || continue
+        srs_name_ok "$srs_name" || continue   # A-05: чужой путь из state не берём
+        PREVIOUS_SEEDED_SRS+=("$srs_name")
     done < <(sed -n '/"seededSrss"/,/]/p' "$STATE_DIR/install-state.json" \
         | grep -o '"[^"]*\.srs"' | tr -d '"' || true)
 fi
@@ -395,8 +516,7 @@ if [[ -d $R_APP ]]; then
     if ((DRY_RUN)); then
         printf '  [dry-run] бэкап каталога %s → %s/opt-v2rayn-liberty (перемещение)\n' "$R_APP" "$BACKUP_DIR"
     else
-        mkdir -p "$BACKUP_DIR"
-        chmod 0750 "$BACKUP_DIR"
+        install -d -m 0700 "$BACKUP_DIR"
         mv "$R_APP" "$BACKUP_DIR/opt-v2rayn-liberty"
         APP_MOVED=1
         BACKUP_DIR_CREATED=1
@@ -408,8 +528,10 @@ fi
 
 if ((!DRY_RUN)); then
     if ((BACKUP_DIR_CREATED)); then
-        mkdir -p "$BACKUP_DIR/files"
-        chown "$TARGET_USER:$TARGET_GROUP" "$STATE_DIR" "$BACKUP_ROOT" "$BACKUP_DIR" 2>/dev/null || true
+        # A-05: каталог бэкапа — 0700 и только root (в песочнице — владелец песочницы);
+        # пользователю он НЕ отдаётся: uninstall восстановит из него файлы от root.
+        install -d -m 0700 "$BACKUP_ROOT" "$BACKUP_DIR" "$BACKUP_DIR/files"
+        chown "$TARGET_USER:$TARGET_GROUP" "$STATE_DIR" 2>/dev/null || true
     else
         note "перезаписываемых файлов нет — каталог бэкапа не создаётся"
         BACKUP_DIR=""
@@ -523,10 +645,21 @@ prefetch_srss() {
         return 0
     fi
     note "--prefetch-srss: догрузка/обновление SRS (сеть не обязательна)"
+    # A-11: root-процесс не должен оставлять в каталоге данных пользователя
+    # root-owned файлы — иначе приложение (egsha) не сможет их обновлять.
+    local -a owner_args=()
+    if [[ -z $ROOT_PREFIX ]]; then
+        owner_args=(--owner "$TARGET_USER:$TARGET_GROUP")
+    fi
     bash "$script" --fill "$SRS_RUNTIME_DIR" \
         --manifest "$SOURCE/packaging/srs-manifest.json" \
         --dir "$SOURCE/share/srss" --soft --timeout 20 --retries 1 \
+        "${owner_args[@]}" \
         || printf '  [install] догрузка SRS не удалась — используется комплект из дистрибутива\n' >&2
+    if [[ -z $ROOT_PREFIX && -d $SRS_RUNTIME_DIR ]]; then
+        chown -R "$TARGET_USER:$TARGET_GROUP" "$SRS_RUNTIME_DIR"
+        find "$SRS_RUNTIME_DIR" -maxdepth 1 -type f -name '*.srs' -exec chmod 0644 {} +
+    fi
     collect_seeded_srss
     return 0
 }
@@ -554,8 +687,61 @@ collect_seeded_srss() {
     done < <(find "$SRS_RUNTIME_DIR" -maxdepth 1 -type f -name '*.srs' -printf '%f\n' | LC_ALL=C sort)
 }
 
+# A-02: `cp -a` (--preserve=all) переносит владельца/режим источника, поэтому реальный
+# root-install оставлял /opt/v2rayn-liberty в собственности egsha — пользователь мог
+# подменить бинарь, который systemd запускает с CAP_NET_ADMIN. После копирования дерево
+# отдаётся root'у и лишается записи для группы/других; затем проверяется фактически.
+verify_app_tree_ownership() {
+    local rel stat_out owner mode bad=0
+    for rel in app/v2rayN bin/sing_box/sing-box tools share packaging scripts VERSION; do
+        [[ -e $R_APP/$rel ]] || { printf '[install] ОШИБКА: в дереве нет %s\n' "$rel" >&2; bad=1; continue; }
+        stat_out=$(stat -c '%U:%G %A' "$R_APP/$rel")
+        owner=${stat_out%% *}
+        mode=${stat_out##* }
+        if [[ -z $ROOT_PREFIX && $owner != root:root ]]; then
+            printf '[install] ОШИБКА: %s принадлежит %s, а не root:root (A-02)\n' "$rel" "$owner" >&2
+            bad=1
+        fi
+        # -rwxr-xr-x → [5] — группа (w?), [8] — остальные (w?)
+        if [[ ${mode:5:1} == w || ${mode:8:1} == w ]]; then
+            printf '[install] ОШИБКА: %s доступен на запись группе/другим (%s)\n' "$rel" "$mode" >&2
+            bad=1
+        fi
+    done
+    ((bad == 0)) || return 1
+    note "владелец:   $R_APP — root-owned, запись группе/другим закрыта (A-02)"
+}
+
+install_app_tree() {
+    mkdir -p "$R_APP"
+    cp -a "$SOURCE/app" "$R_APP/app"
+    mkdir -p "$R_APP/bin"
+    cp -a "$SOURCE/bin/sing_box" "$R_APP/bin/"
+    cp -a "$SOURCE/tools" "$R_APP/tools"
+    cp -a "$SOURCE/share" "$R_APP/share"
+    cp -a "$SOURCE/packaging" "$R_APP/packaging"
+    # A-09: документированные recovery/smoke-команды живут в <prefix>/scripts, значит
+    # каталог обязан быть в /opt (раньше сообщение и README указывали на несуществующий путь).
+    install -d -m 0755 "$R_APP/scripts" "$R_APP/scripts/lib"
+    local s
+    for s in install.sh uninstall.sh smoke.sh prefetch-srss.sh rollback.sh; do
+        install -m 0755 "$SOURCE/scripts/$s" "$R_APP/scripts/$s"
+    done
+    install -m 0644 "$SOURCE/scripts/lib/v2rayn-validate.sh" "$R_APP/scripts/lib/v2rayn-validate.sh"
+    install -m 0644 "$SOURCE/VERSION" "$R_APP/VERSION"
+    install -m 0644 "$SOURCE/BUILD-INFO" "$R_APP/BUILD-INFO"
+    # A-02: убрать запись группе/другим может и непривилегированный cp в песочнице,
+    # поэтому chmod — всегда; смена владельца — только в реальной установке (root).
+    chmod -R go-w "$R_APP"
+    if [[ -z $ROOT_PREFIX ]]; then
+        chown -R root:root "$R_APP"
+    fi
+    APP_INSTALLED=1
+    verify_app_tree_ownership
+}
+
 section "3. Установка"
-plan_or "приложение + ядро + tools + share + packaging → $R_APP" install_app_tree
+plan_or "приложение + ядро + tools + share + packaging + scripts → $R_APP" install_app_tree
 failpoint after-app
 
 plan_or "unit → $UNIT_PATH" install_unit

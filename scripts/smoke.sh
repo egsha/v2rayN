@@ -289,10 +289,13 @@ if [[ $MODE == repo ]]; then
                 '/bin/sing_box/sing-box' \
                 '/tools/v2rayn-ctl' '/tools/v2rayn_mcp/server.py' \
                 '/packaging/v2rayn-core.service' '/packaging/sudoers.d/90-v2rayn-liberty' \
+                '/packaging/core-manifest.json' \
+                '/packaging/v2rayn-rollback.service' '/packaging/v2rayn-rollback.timer' \
                 '/share/sample/custom_routing_liberty.json' '/share/srss/' \
                 '/share/srss/geosite-category-ru.srs' '/share/srss/geosite-private.srs' \
                 '/scripts/install.sh' '/scripts/uninstall.sh' '/scripts/smoke.sh' \
-                '/scripts/prefetch-srss.sh' \
+                '/scripts/prefetch-srss.sh' '/scripts/rollback.sh' \
+                '/scripts/lib/v2rayn-validate.sh' \
                 '/VERSION' '/SHA256SUMS'; do
                 if ! grep -q -- "$entry\$" <<<"$listing"; then
                     printf 'нет в архиве: %s\n' "$entry"

@@ -217,7 +217,9 @@ public class CoreServiceSpecTests
         var lines = (await File.ReadAllLinesAsync(path)).Select(line => line.Trim()).ToArray();
 
         await lines.Contains($"ExecStart={CoreServiceSpec.UnitExecStart}").Should().BeTrue();
-        await lines.Contains($"WorkingDirectory={CoreServiceSpec.UnitWorkingDirectory}").Should().BeTrue();
+        // A-07 (аудит W09): ведущий «-» — префикс systemd «отсутствие каталога не fatal»,
+        // к самому пути он не относится. binConfigs создаёт приложение при первой записи.
+        await lines.Contains($"WorkingDirectory=-{CoreServiceSpec.UnitWorkingDirectory}").Should().BeTrue();
         await lines.Contains("User=egsha").Should().BeTrue();
         await lines.Contains("Group=egsha").Should().BeTrue();
         await lines.Contains("Type=simple").Should().BeTrue();

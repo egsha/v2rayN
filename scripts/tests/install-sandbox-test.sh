@@ -71,10 +71,15 @@ expect_fail() {  # expect_fail "описание" команда... (успех 
 }
 
 seed_preinstall() {  # $1 = sandbox
+    # «Предыдущее состояние системы» должно быть правдоподобным: uninstall.sh с A-05
+    # проверяет содержимое восстанавливаемых файлов (эталон R-01 для sudoers, allowlist
+    # для unit), поэтому маркер PRE-INSTALL вставляется в валидные файлы, а не вместо них.
     local sb=$1
     mkdir -p "$sb/etc/systemd/system" "$sb/etc/sudoers.d" "$sb/usr/local/bin" "$sb/opt/v2rayn-liberty"
-    printf 'PRE-INSTALL UNIT (не трогать)\n' > "$sb/etc/systemd/system/v2rayn-core.service"
-    printf 'PRE-INSTALL SUDOERS (не трогать)\n' > "$sb/etc/sudoers.d/90-v2rayn-liberty"
+    sed '1s/^/# PRE-INSTALL UNIT (не трогать)\n/' "$SOURCE/packaging/v2rayn-core.service" \
+        > "$sb/etc/systemd/system/v2rayn-core.service"
+    { printf '# PRE-INSTALL SUDOERS (не трогать)\n'; cat "$SOURCE/packaging/sudoers.d/90-v2rayn-liberty"; } \
+        > "$sb/etc/sudoers.d/90-v2rayn-liberty"
     chmod 0644 "$sb/etc/sudoers.d/90-v2rayn-liberty"
     printf 'PRE-INSTALL CLI (не трогать)\n' > "$sb/usr/local/bin/v2rayn-ctl"
     printf '0.0.0-old\n' > "$sb/opt/v2rayn-liberty/VERSION"
@@ -88,7 +93,11 @@ tree_hash() {  # $1 = sandbox: содержимое установленных �
     ) | sha256sum | cut -d' ' -f1
 }
 
-install_sb() { bash "$SCRIPTS_DIR/install.sh" --root "$1" --source "$SOURCE" "${@:2}"; }
+# --allow-untrusted-source: dist/stage собран текущим пользователем, т.е. не root-owned.
+# A-01(4) требует для реальной установки root-owned дерево; в песочнице флаг передаётся
+# осознанно (и проверяется отдельно — секция F).
+install_sb() { bash "$SCRIPTS_DIR/install.sh" --root "$1" --source "$SOURCE" \
+    --allow-untrusted-source "${@:2}"; }
 uninstall_sb() { bash "$SCRIPTS_DIR/uninstall.sh" --root "$1" "${@:2}"; }
 
 printf '=== install/uninstall sandbox (%s) ===\n' "$(basename "$SOURCE")"
@@ -110,7 +119,8 @@ check "A7: CLI-обёртка указывает в песочницу" grep -q 
 check "A8: share/sample (G-12) на месте" test -f \
     "$SB_A/opt/v2rayn-liberty/share/sample/custom_routing_liberty.json"
 
-BACKUP_A=$(find "$SB_A/home" -type d -path '*/backups/20*' 2>/dev/null | head -n 1)
+# A-05: с W10 каталог бэкапа — root-owned /var/lib/v2rayn-liberty/backups (не в $HOME).
+BACKUP_A=$(find "$SB_A/var/lib/v2rayn-liberty/backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1)
 check "A9: каталог бэкапа создан" test -n "$BACKUP_A"
 check "A10: в бэкапе старый unit" grep -q 'PRE-INSTALL UNIT' \
     "$BACKUP_A/files/etc/systemd/system/v2rayn-core.service"
@@ -168,7 +178,7 @@ SB_C=$(mktemp -d)
 seed_preinstall "$SB_C"
 BEFORE_C=$(tree_hash "$SB_C")
 expect_fail "C1: сбой на шаге after-unit → ненулевой код" \
-    env V2RAYN_INSTALL_FAIL_AT=after-unit bash "$SCRIPTS_DIR/install.sh" --root "$SB_C" --source "$SOURCE"
+    env V2RAYN_INSTALL_FAIL_AT=after-unit bash "$SCRIPTS_DIR/install.sh" --root "$SB_C" --source "$SOURCE" --allow-untrusted-source
 check "C2: unit восстановлен после отката" grep -q 'PRE-INSTALL UNIT' \
     "$SB_C/etc/systemd/system/v2rayn-core.service"
 check "C3: sudoers не тронут" grep -q 'PRE-INSTALL SUDOERS' "$SB_C/etc/sudoers.d/90-v2rayn-liberty"
@@ -190,11 +200,215 @@ check "D7: каталог данных не остался (кроме удал�
 # Откат при сбое не должен оставлять разложенный комплект SRS.
 SB_E=$(mktemp -d)
 expect_fail "E1: сбой на шаге after-srss → ненулевой код" \
-    env V2RAYN_INSTALL_FAIL_AT=after-srss bash "$SCRIPTS_DIR/install.sh" --root "$SB_E" --source "$SOURCE"
+    env V2RAYN_INSTALL_FAIL_AT=after-srss bash "$SCRIPTS_DIR/install.sh" --root "$SB_E" --source "$SOURCE" --allow-untrusted-source
 check "E2: после отката комплект SRS не остался" \
     test ! -e "$SB_E/home/$(id -un)/.local/share/v2rayN-Liberty/bin/srss"
 
-rm -rf "$SB_A" "$SB_C" "$SB_D" "$SB_E"
+# =============================================================================
+# F…K. Аудит W09: A-01 (source/sudoers/unit), A-10 (лишние файлы), A-02, A-05,
+# A-09, A-14, A-04 (отложенный откат). Все проверки — в тех же mktemp-песочницах.
+# =============================================================================
+expect_fail_msg() {  # expect_fail_msg "описание" "regex" команда...
+    local name=$1 pattern=$2
+    shift 2
+    local out
+    if out=$("$@" 2>&1); then
+        record FAIL "$name" "команда неожиданно завершилась успешно"
+        return 0
+    fi
+    if grep -qE -- "$pattern" <<<"$out"; then
+        record OK "$name" "отказ: $(grep -m1 -oE -- "$pattern" <<<"$out")"
+    else
+        record FAIL "$name" "отказ без ожидаемого сообщения ($pattern): $(tail -n 1 <<<"$out")"
+    fi
+}
+
+# Копия дистрибутива с пересчитанным SHA256SUMS: так выглядит «согласованная» подмена
+# (атакующий умеет обновить и манифест), поэтому её должен ловить контент-контроль.
+make_source_copy() {  # make_source_copy DEST
+    local dest=$1
+    mkdir -p "$dest"
+    cp -a "$SOURCE/." "$dest/" 2>/dev/null
+    regen_manifest "$dest"
+}
+regen_manifest() {  # regen_manifest DIR
+    local dir=$1
+    (
+        cd "$dir" || return 1
+        find . -type f ! -name SHA256SUMS -printf '%P\0' | LC_ALL=C sort -z \
+            | xargs -0 -r sha256sum > SHA256SUMS
+    )
+}
+
+# --- F. Доверие к источнику (A-01(4)) ---------------------------------------
+SB_F=$(mktemp -d)
+expect_fail_msg "F1: установка из user-owned источника без --allow-untrusted-source отвергается" \
+    'root-owned' bash "$SCRIPTS_DIR/install.sh" --root "$SB_F" --source "$SOURCE"
+check "F2: при отказе в песочнице ничего не установлено" \
+    test ! -e "$SB_F/etc/systemd/system/v2rayn-core.service"
+expect "F3: --dry-run из user-owned источника не блокируется и ничего не меняет" \
+    bash "$SCRIPTS_DIR/install.sh" --dry-run --source "$SOURCE"
+
+# --- G. Содержимое sudoers/unit (A-01(1)(2)) --------------------------------
+TMP_SRC=$(mktemp -d)
+SRC_T="$TMP_SRC/tampered-sudoers"
+make_source_copy "$SRC_T"
+printf 'egsha ALL=(ALL) NOPASSWD: ALL\n' >> "$SRC_T/packaging/sudoers.d/90-v2rayn-liberty"
+regen_manifest "$SRC_T"
+SB_G=$(mktemp -d)
+expect_fail_msg "G1: sudoers с лишней строкой ALL отвергается (даже с пересчитанным SHA256SUMS)" \
+    'R-01' bash "$SCRIPTS_DIR/install.sh" --root "$SB_G" --source "$SRC_T" --allow-untrusted-source
+check "G2: подменённый sudoers не установлен" \
+    test ! -e "$SB_G/etc/sudoers.d/90-v2rayn-liberty"
+
+SRC_U="$TMP_SRC/tampered-unit"
+make_source_copy "$SRC_U"
+sed -i 's/^User=egsha$/User=root/' "$SRC_U/packaging/v2rayn-core.service"
+regen_manifest "$SRC_U"
+expect_fail_msg "G3: unit с User=root отвергается (A-03)" \
+    'User=root' bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SRC_U" --allow-untrusted-source
+
+SRC_P="$TMP_SRC/tampered-pre"
+make_source_copy "$SRC_P"
+sed -i 's|^ExecStart=|ExecStartPre=/usr/bin/id\nExecStart=|' "$SRC_P/packaging/v2rayn-core.service"
+regen_manifest "$SRC_P"
+expect_fail_msg "G4: unit с ExecStartPre отвергается allowlist'ом ключей" \
+    'ExecStartPre' bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SRC_P" --allow-untrusted-source
+
+# --- H. Лишние файлы вне манифеста (A-10) -----------------------------------
+SRC_X="$TMP_SRC/extra-file"
+mkdir -p "$SRC_X"
+cp -a "$SOURCE/." "$SRC_X/" 2>/dev/null
+mkdir -p "$SRC_X/tools/__pycache__"
+printf 'not-a-real-bytecode' > "$SRC_X/tools/__pycache__/evil.cpython-313.pyc"
+regen_manifest "$SRC_X"
+# манифест пересчитан БЕЗ нового файла (sha256sum получает список файлов из find уже
+# с ним, поэтому убираем запись руками — имитируем «забыли добавить в манифест»)
+sed -i '\|tools/__pycache__/evil.cpython-313.pyc|d' "$SRC_X/SHA256SUMS"
+expect_fail_msg "H1: файл вне SHA256SUMS отвергается (A-10)" \
+    'вне SHA256SUMS' bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SRC_X"
+# ВАЖНО: не `cmd | grep -q`, а capture→grep. При `set -o pipefail` ранний выход
+# `grep -q` рвёт пайп (SIGPIPE), и пайплайн возвращает 141 вместо 0.
+no_pycache() {
+    local found
+    found=$(find "$SOURCE" \( -name '__pycache__' -o -name '*.pyc' \) -print -quit)
+    [[ -z $found ]]
+}
+check "H2: в собранном дистрибутиве нет __pycache__/*.pyc (A-10)" no_pycache
+
+# --- I. /opt: scripts (A-09) и права (A-02) ---------------------------------
+# Нужна песочница, где установка ещё стоит: SB_A к этому моменту откачен (B1).
+SB_I=$(mktemp -d)
+expect "I0: install в отдельную песочницу для проверки /opt" install_sb "$SB_I"
+check "I1: /opt/.../scripts/uninstall.sh на месте и исполняем (A-09)" \
+    test -x "$SB_I/opt/v2rayn-liberty/scripts/uninstall.sh"
+check "I2: /opt/.../scripts/rollback.sh на месте (A-04)" \
+    test -x "$SB_I/opt/v2rayn-liberty/scripts/rollback.sh"
+check "I3: /opt/.../scripts/lib/v2rayn-validate.sh на месте" \
+    test -f "$SB_I/opt/v2rayn-liberty/scripts/lib/v2rayn-validate.sh"
+check "I4: в /opt нет файлов/каталогов, доступных на запись группе/другим (A-02)" \
+    test "$(find "$SB_I/opt/v2rayn-liberty" -perm /022 | wc -l)" = "0"
+check "I5: рецепт перехода на root-владение присутствует (chown -R root:root)" \
+    grep -q 'chown -R root:root "\$R_APP"' "$SCRIPTS_DIR/install.sh"
+
+# --- J. Бэкапы /etc root-owned (A-05) ---------------------------------------
+BACKUP_NEW=$(find "$SB_A/var/lib/v2rayn-liberty/backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1)
+check "J1: бэкап лежит в /var/lib/v2rayn-liberty/backups (A-05)" test -n "$BACKUP_NEW"
+check "J2: каталог бэкапа с режимом 0700" test "$(stat -c %a "${BACKUP_NEW:-/nonexistent}")" = "700"
+check "J3: в домашнем каталоге пользователя каталога backups нет" \
+    test ! -e "$SB_A/home/$(id -un)/.local/state/v2rayN-Liberty/backups"
+
+SB_J=$(mktemp -d)
+seed_preinstall "$SB_J"
+expect "J4: install для проверки подменённого бэкапа" install_sb "$SB_J"
+BACKUP_J=$(find "$SB_J/var/lib/v2rayn-liberty/backups" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+printf 'egsha ALL=(ALL) NOPASSWD: ALL\n' >> "$BACKUP_J/files/etc/sudoers.d/90-v2rayn-liberty"
+expect_fail "J5: uninstall не восстанавливает подменённый из бэкапа sudoers" uninstall_sb "$SB_J"
+check "J6: в установленном sudoers нет строки ALL из подменённого бэкапа" \
+    test "$(grep -c 'NOPASSWD: ALL' "$SB_J/etc/sudoers.d/90-v2rayn-liberty" || true)" = "0"
+
+# --- K. --user для другого имени (A-14) ------------------------------------
+expect_fail_msg "K1: --user с чужим именем отвергается (A-14)" 'A-14' \
+    bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SOURCE" \
+        --allow-untrusted-source --user root
+
+# --- L. Отложенный откат деплоя (A-04, S2/R-05) ----------------------------
+SB_L=$(mktemp -d)
+mkdir -p "$SB_L/etc/systemd/system" "$SB_L/etc/sudoers.d" "$SB_L/usr/local/bin"
+cp "$SOURCE/packaging/v2rayn-core.service" "$SB_L/etc/systemd/system/v2rayn-core.service"
+cp "$SOURCE/packaging/sudoers.d/90-v2rayn-liberty" "$SB_L/etc/sudoers.d/90-v2rayn-liberty"
+printf '#!/bin/sh\necho pre-install\n' > "$SB_L/usr/local/bin/v2rayn-ctl"
+expect "L1: rollback.sh arm --minutes 0" \
+    bash "$SCRIPTS_DIR/rollback.sh" arm --root "$SB_L" --minutes 0 --step 'true'
+check "L2: точка отката взведена" test -f "$SB_L/var/lib/v2rayn-liberty/deploy/armed"
+rb_status_has() {
+    local out
+    out=$(bash "$SCRIPTS_DIR/rollback.sh" status --root "$SB_L" 2>&1)
+    grep -q -- "$1" <<<"$out"
+}
+check "L3: status показывает armed" rb_status_has 'статус:.*armed'
+printf '# tampered after arm\n' >> "$SB_L/etc/systemd/system/v2rayn-core.service"
+expect "L4: rollback.sh run (то, что делает таймер) выполняет откат" \
+    bash "$SCRIPTS_DIR/rollback.sh" run --root "$SB_L"
+check "L5: unit восстановлен из точки отката" \
+    test "$(grep -c '# tampered after arm' "$SB_L/etc/systemd/system/v2rayn-core.service" || true)" = "0"
+check "L6: статус точки — rolled_back" rb_status_has 'статус:.*rolled_back'
+rb_confirm_nothing() { bash "$SCRIPTS_DIR/rollback.sh" confirm --root "$SB_L" >/dev/null 2>&1; }
+check "L7: confirm после отката идемпотентен (нечего подтверждать)" rb_confirm_nothing
+rb_arm_confirm() {
+    bash "$SCRIPTS_DIR/rollback.sh" arm --root "$SB_L" --minutes 5 --step 'true' >/dev/null || return 1
+    bash "$SCRIPTS_DIR/rollback.sh" confirm --root "$SB_L" >/dev/null || return 1
+}
+expect "L8: arm --minutes 5 + confirm" rb_arm_confirm
+check "L9: после confirm точка в состоянии confirmed" rb_status_has 'статус:.*confirmed'
+rb_run_after_confirm() {
+    local out
+    out=$(bash "$SCRIPTS_DIR/rollback.sh" run --root "$SB_L" 2>&1)
+    grep -q 'делать нечего' <<<"$out"
+}
+check "L10: run после confirm ничего не откатывает" rb_run_after_confirm
+rb_units_verify() {
+    command -v systemd-analyze >/dev/null || return 0
+    # Копия с ExecStart=/usr/bin/true: проверяется синтаксис самого юнита, а не наличие
+    # /opt/v2rayn-liberty в этой системе (иначе verify ругается на несуществующий путь).
+    local tmp
+    tmp=$(mktemp -d)
+    sed 's|^ExecStart=.*|ExecStart=/usr/bin/true|' \
+        "$SOURCE/packaging/v2rayn-rollback.service" > "$tmp/v2rayn-rollback.service"
+    cp "$SOURCE/packaging/v2rayn-rollback.timer" "$tmp/"
+    systemd-analyze verify "$tmp/v2rayn-rollback.service" "$tmp/v2rayn-rollback.timer" >/dev/null 2>&1
+    local rc=$?
+    rm -rf "$tmp"
+    return "$rc"
+}
+check "L11: юниты v2rayn-rollback.{service,timer} проходят systemd-analyze verify" rb_units_verify
+
+# --- M. prefetch-srss: --owner (A-11) --------------------------------------
+M_DIR=$(mktemp -d)
+expect_fail_msg "M1: --owner с некорректным значением отвергается" 'ожидается USER:GROUP' \
+    "$SCRIPTS_DIR/prefetch-srss.sh" --fill "$M_DIR" --owner 'bad owner'
+expect "M2: --fill --owner USER:GROUP принимается (реальный chown — только root, W11)" \
+    "$SCRIPTS_DIR/prefetch-srss.sh" --fill "$M_DIR" --owner "$(id -un):$(id -gn)" --soft --quiet
+check "M3: комплект SRS скопирован в --fill" test "$(find "$M_DIR" -maxdepth 1 -name '*.srs' | wc -l)" = "6"
+
+# --- N. uninstall: сообщение при сбое на середине (A-17) --------------------
+SB_N=$(mktemp -d)
+expect "N1: install перед проверкой trap в uninstall" install_sb "$SB_N"
+chmod 500 "$SB_N/usr/local/bin"   # шаг удаления CLI упадёт → должен сработать trap ERR
+expect_fail_msg "N2: uninstall при сбое печатает выполненные шаги и путь восстановления (A-17)" \
+    'СБОЙ' uninstall_sb "$SB_N"
+chmod 755 "$SB_N/usr/local/bin"
+
+# --- O. build-dist: провенанс ядра (A-16) ----------------------------------
+CORE_TMP=$(mktemp -d)
+cp "$SOURCE/bin/sing_box/sing-box" "$SOURCE/bin/sing_box/libcronet.so" "$CORE_TMP/" 2>/dev/null
+printf 'tampered' >> "$CORE_TMP/sing-box"
+expect_fail_msg "O1: build-dist отвергает ядро, не совпадающее с core-manifest.json (A-16)" \
+    'A-16' bash "$SCRIPTS_DIR/build-dist.sh" --skip-publish --core-dir "$CORE_TMP" \
+        --out "$(mktemp -d)" --version w10-a16-test
+rm -rf "$CORE_TMP"
+
+rm -rf "$SB_A" "$SB_C" "$SB_D" "$SB_E" "$SB_F" "$SB_G" "$SB_I" "$SB_J" "$SB_L" "$SB_N" "$TMP_SRC" "$M_DIR"
 
 printf '\n %-3s %-6s %s\n' "№" "статус" "проверка"
 printf ' %s\n' "------------------------------------------------------------"

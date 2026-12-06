@@ -82,6 +82,8 @@ check "3. bash -n: scripts/prefetch-srss.sh" bash -n "$SCRIPTS_DIR/prefetch-srss
 check "4. bash -n: scripts/build-dist.sh" bash -n "$SCRIPTS_DIR/build-dist.sh"
 check "5. bash -n: scripts/smoke.sh" bash -n "$SCRIPTS_DIR/smoke.sh"
 check "6. bash -n: этот тест" bash -n "${BASH_SOURCE[0]}"
+check "6a. bash -n: scripts/rollback.sh" bash -n "$SCRIPTS_DIR/rollback.sh"
+check "6b. bash -n: scripts/lib/v2rayn-validate.sh" bash -n "$SCRIPTS_DIR/lib/v2rayn-validate.sh"
 
 # --- 2. Комплект целостен по манифесту (офлайн) -----------------------------
 check "7. prefetch-srss.sh --verify (сверка с манифестом, без сети)" \
@@ -138,7 +140,10 @@ if ((SHIM_READY)); then
     TEST_ENV+=(LD_PRELOAD="$SHIM")
 fi
 
-test_out=$(env "${TEST_ENV[@]}" timeout 600 dotnet test --project "$TESTS_PROJ" \
+# A-06 (аудит W09): global.json с test.runner=Microsoft.Testing.Platform лежит в
+# $REPO, поэтому `dotnet test` обязан запускаться ИЗ $REPO. Из корня проекта команда
+# уходила в VSTest и падала на `--project` (было 20/25 вместо 33/33).
+test_out=$(cd "$REPO" && env "${TEST_ENV[@]}" timeout 600 dotnet test --project "$TESTS_PROJ" \
     -c Release --no-build --treenode-filter "/*/*/LibertySrsOfflineTests/*" 2>&1)
 test_rc=$?
 if ((test_rc == 0)); then

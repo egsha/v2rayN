@@ -45,6 +45,7 @@ DESTDIR-песочница (`--root`) и статические проверки
 | `tools/` | `/opt/v2rayn-liberty/tools/` | `0755 root:root` | MCP: `.../tools/v2rayn_mcp/server.py` |
 | `share/` | `/opt/v2rayn-liberty/share/` | `0755 root:root` | `srss/`, `sample/` |
 | `packaging/` | `/opt/v2rayn-liberty/packaging/` | `0644 root:root` | копия манифестов для аудита |
+| `scripts/` | `/opt/v2rayn-liberty/scripts/` | `0755 root:root` | install/uninstall/smoke/prefetch/rollback + `lib/` (A-09) |
 | `packaging/v2rayn-core.service` | `/etc/systemd/system/v2rayn-core.service` | `0644 root:root` | **не включается и не запускается** |
 | `packaging/sudoers.d/90-v2rayn-liberty` | `/etc/sudoers.d/90-v2rayn-liberty` | `0440 root:root` | `visudo -cf` до и после установки |
 | — | `/usr/local/bin/v2rayn-ctl` | `0755 root:root` | обёртка `exec python3 /opt/v2rayn-liberty/tools/v2rayn-ctl` |
@@ -55,8 +56,36 @@ DESTDIR-песочница (`--root`) и статические проверки
 
 Флаги: `--dry-run` (план, ничего не меняется, root не нужен), `--source DIR`
 (каталог дистрибутива), `--user NAME` (чей `~/.local/state`), `--root DIR`
-(DESTDIR-песочница: пути с префиксом, systemd не трогается). Без `--dry-run`/`--root`
+(DESTDIR-песочница: пути с префиксом, systemd не трогается),
+`--allow-untrusted-source` (см. ниже). Без `--dry-run`/`--root`
 требуется root; иначе — понятный отказ с точной командой `sudo`.
+
+**Проверки перед записью в `/etc` и `/opt` (аудит W09, A-01/A-10/A-14):**
+
+1. `SHA256SUMS` дистрибутива: каждый файл сверяется по sha256, **лишние файлы вне
+   манифеста — отказ** (например `__pycache__` после запуска `tools/`); иначе сборка
+   не равна проверенному артефакту.
+2. `sudoers` сверяется построчно с эталоном R-01 (ровно три команды `systemctl`);
+   `visudo -cf` — только синтаксис, лишнюю строку `ALL` он пропускает.
+3. `unit` — allowlist ключей: ровно один `ExecStart` (sing-box), `User=<пользователь>`
+   (не `root`), `Group=`, `NoNewPrivileges=yes`, ровно две capability; любые
+   `ExecStartPre/ExecStartPost/ExecReload/ExecStop/EnvironmentFile/DynamicUser/...`
+   отвергаются.
+4. Источник, владелец которого не root, отвергается (`--allow-untrusted-source` —
+   осознанный обход для своей сборки). Штатный путь W11 — распаковать архив root'ом:
+
+   ```bash
+   sudo install -d -m 0755 /var/tmp/v2rayn-liberty
+   sudo tar -xzf dist/v2rayn-liberty-*-linux-x64.tar.gz -C /var/tmp/v2rayn-liberty --strip-components=1
+   sudo /var/tmp/v2rayn-liberty/scripts/install.sh --source /var/tmp/v2rayn-liberty
+   ```
+
+5. `--user NAME` принимается только для пользователя из unit'а (`egsha`): служба и
+   NOPASSWD-правило собраны под него. Иное имя — отказ с объяснением (A-14);
+   шаблонизация — после W12.
+6. После копирования `/opt/v2rayn-liberty` отдаётся `root:root`, запись группе/другим
+   снимается и **проверяется фактически** (`stat`) — `cp -a` больше не оставляет
+   пользовательские владельцев (A-02).
 
 `install.sh` **не** выполняет `systemctl enable/start`: включение и запуск службы — W11/W12.
 Из системных действий — только `systemctl daemon-reload` (юнит становится виден systemd).
@@ -102,7 +131,9 @@ DESTDIR-песочница (`--root`) и статические проверки
 ## 3. Бэкапы (S6)
 
 Перед установкой `install.sh` сохраняет всё, что перезапишет, в
-`~/.local/state/v2rayN-Liberty/backups/<timestamp>/` (владелец — пользователь из `--user`):
+`/var/lib/v2rayn-liberty/backups/<timestamp>/` (**`root:root 0700`**, вне домашнего
+каталога пользователя — A-05: эти файлы `uninstall.sh` вернёт в `/etc` от root'а,
+поэтому непривилегированный процесс не должен иметь возможности их подменить):
 
 ```
 backups/<timestamp>/
@@ -118,6 +149,12 @@ backups/<timestamp>/
   приложения вместо исходных системных файлов. `backupDir` — бэкап последнего запуска.
 * Бэкапы не удаляются автоматически; `--purge` в `uninstall.sh` удаляет их вместе с
   каталогом состояния (об этом печатается предупреждение).
+* **Восстановление проверяется (A-05).** `uninstall.sh` принимает только root-owned
+  каталог внутри `/var/lib/v2rayn-liberty/backups` (не симлинк, без записи группе/другим);
+  путь из `install-state.json` сам по себе доверием не пользуется. Перед возвратом в `/etc`
+  `sudoers` сверяется с эталоном R-01, unit — с allowlist; владелец ставится `root:root`,
+  режим — `0644`/`0440`/`0755`. Файл, не прошедший проверку, **не восстанавливается**
+  (установленный остаётся), а `uninstall.sh` завершается с кодом 1.
 
 ## 4. Идемпотентность и сбой на середине
 
@@ -310,6 +347,41 @@ sudo rm -rf /opt/v2rayn-liberty /usr/local/bin/v2rayn-ctl
 После отката TUN в приложении выключается с подсказкой «требуется служба» — тихого
 запроса пароля нет.
 
+### 10.1. Отложенный откат деплоя (S2, R-05; A-04 аудита W09)
+
+Немедленный откат есть у control layer (`v2rayn-ctl`: snapshot → apply → health →
+restore). Для **деплоя** нужен второй механизм: если состояние не подтверждено за
+N минут, откат срабатывает сам — агент, потерявший связь, нажать «откат» не сможет.
+
+Артефакты (лежат в дистрибутиве, активируются в W11 при деплое — установщик их в
+`/etc` не кладёт):
+
+| Файл | Назначение |
+|---|---|
+| `scripts/rollback.sh` | `arm` (точка отката + таймер), `confirm` (подтвердить), `run` (откат по таймеру), `status` |
+| `packaging/v2rayn-rollback.service` | `Type=oneshot`, `ExecStart=/opt/v2rayn-liberty/scripts/rollback.sh run`, root |
+| `packaging/v2rayn-rollback.timer` | `OnActiveSec=10min`, `Unit=v2rayn-rollback.service` |
+
+```bash
+# W11, перед изменением сети: точка отката и окно 10 минут
+sudo /opt/v2rayn-liberty/scripts/rollback.sh arm --minutes 10 \
+     --step 'systemctl stop v2rayn-core.service' \
+     --step 'systemctl enable --now happd.service'      # пример: вернуть прежний канал
+# …изменение, проверка связи (curl ipify, ping)…
+sudo /opt/v2rayn-liberty/scripts/rollback.sh confirm   # успех: таймер снят
+# если окно истекло без confirm — таймер сам выполнит run (откат)
+```
+
+* Состояние точки — `/var/lib/v2rayn-liberty/deploy/` (`root:root 0700`): копии
+  `v2rayn-core.service`, `sudoers`, `v2rayn-ctl`, `install-state.json` + `meta.json`
+  (окно, дедлайн, шаги). Непривилегированный пользователь подменить точку не может.
+* `--minutes 0` — только для проверки механизма (мгновенный откат); `arm --dry-run`
+  печатает план без записи.
+* Произвольное окно: `systemd-run --on-active=Nmin --unit=v2rayn-rollback …` —
+  `arm` делает это сам при реальном запуске.
+* Проверено в песочнице (`scripts/tests/install-sandbox-test.sh`, секция L) и
+  `systemd-analyze verify`; прогон на боевом таймере с реальным TUN — W11.
+
 ## 11. Платформы
 
 * **Linux** — полный путь R1: TUN поднимает `v2rayn-core.service`, пароль не запрашивается.
@@ -381,6 +453,8 @@ $ SYSTEMD_LOG_LEVEL=debug systemd-analyze verify <копия>.service
 * Сеть машины не менялась, TUN на хосте не поднимался, kill-switch не трогался,
   Happ/Hiddify не затрагивались.
 * Открытые вопросы к W11: поведение `auto_route`/`strict_route` в **host**-netns с этими
-  capability (если не хватает — `User=root` одной строкой), подтверждение
+  capability (если capability не хватит — **не** `User=root`: сначала конфиг в root-owned
+  каталог/валидатор, см. A-03 в `docs/audit-predeploy.md`; `install.sh` теперь отвергает
+  unit с `User=root`), подтверждение
   `systemctl show v2rayn-core.service -p AmbientCapabilities`, выключение конкурирующих
   `happd.service`/`HiddifyAdminBG.service` (G-03).

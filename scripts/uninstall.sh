@@ -11,7 +11,13 @@
 #   ~/.local/state/v2rayN-Liberty/install-state.json
 #
 # и восстанавливает файлы, которые были перезаписаны при установке, из
-# ~/.local/state/v2rayN-Liberty/backups/<timestamp>/ (последний бэкап или --backup DIR).
+# /var/lib/v2rayn-liberty/backups/<timestamp>/ (root:root 0700; последний бэкап или
+# --backup DIR).
+#
+# A-05 (аудит W09): каталог бэкапа обязан быть root-owned и лежать внутри
+# /var/lib/v2rayn-liberty/backups — иначе пользователь подменил бы sudoers/unit,
+# которые uninstall вернёт в /etc ОТ ROOT. Восстанавливаемые файлы повторно
+# проверяются структурно (эталон R-01 для sudoers, allowlist для unit).
 #
 # НЕ трогает:
 #   * ~/.local/share/v2rayN-Liberty (данные приложения) — только с явным --purge;
@@ -40,6 +46,10 @@ UNIT_NAME=v2rayn-core.service
 DATA_DIR_NAME=v2rayN-Liberty
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+VALIDATE_LIB="$HERE/lib/v2rayn-validate.sh"
+[[ -f $VALIDATE_LIB ]] || { printf '[uninstall] ОШИБКА: нет %s\n' "$VALIDATE_LIB" >&2; exit 1; }
+# shellcheck source=lib/v2rayn-validate.sh
+. "$VALIDATE_LIB"
 
 DRY_RUN=0
 PURGE=0
@@ -53,6 +63,8 @@ TARGET_GROUP=""
 BACKUP_DIR=""
 STATE_DIR=""
 INSTALL_STATE=""
+RESTORE_FAILED=0
+STEP_LOG=()
 
 die() { printf '[uninstall] ОШИБКА: %s\n' "$*" >&2; exit 1; }
 note() { printf '  %s\n' "$*"; }
@@ -64,10 +76,11 @@ do_or_plan() {
         printf '  [dry-run] %s\n' "$desc"
     else
         printf '  [uninstall] %s\n' "$desc"
+        STEP_LOG+=("$desc")
         "$@"
     fi
 }
-usage() { sed -n '2,37p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,38p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while (($#)); do
     case $1 in
@@ -111,7 +124,8 @@ R_UNIT="$ROOT_PREFIX$UNIT_PATH"
 R_SUDOERS="$ROOT_PREFIX$SUDOERS_PATH"
 R_CLI="$ROOT_PREFIX$CLI_PATH"
 STATE_DIR="$ROOT_PREFIX$TARGET_HOME/.local/state/$DATA_DIR_NAME"
-BACKUP_ROOT="$STATE_DIR/backups"
+# A-05: тот же root-owned каталог, что у install.sh (вне контроля пользователя).
+BACKUP_ROOT="$ROOT_PREFIX/var/lib/v2rayn-liberty/backups"
 DATA_DIR="$ROOT_PREFIX$TARGET_HOME/.local/share/$DATA_DIR_NAME"
 INSTALL_STATE="$STATE_DIR/install-state.json"
 
@@ -119,22 +133,81 @@ INSTALL_STATE="$STATE_DIR/install-state.json"
 [[ $DATA_DIR == */"$DATA_DIR_NAME" ]] || die "внутренняя ошибка: неожиданный путь данных: $DATA_DIR"
 [[ $STATE_DIR == */"$DATA_DIR_NAME" ]] || die "внутренняя ошибка: неожиданный путь состояния: $STATE_DIR"
 
+# A-17: падение на середине не должно оставлять оператора без информации.
+# Скрипт идемпотентен (уже удалённое/восстановленное не дублируется), поэтому
+# внятное «что сделано» + повторный запуск — достаточный план восстановления.
+on_error() {
+    local rc=$? s
+    trap - ERR
+    set +e
+    printf '\n[uninstall] СБОЙ (код %s) на шаге: %s\n' "$rc" "${STEP_LOG[${#STEP_LOG[@]}-1]:-начало работы}" >&2
+    printf '[uninstall] уже выполнено (повторный запуск безопасен, идемпотентность):\n' >&2
+    if ((${#STEP_LOG[@]})); then
+        for s in "${STEP_LOG[@]}"; do printf '  - %s\n' "$s" >&2; done
+    else
+        printf '  - ничего не изменено\n' >&2
+    fi
+    printf '[uninstall] устраните причину и запустите снова — состояние сойдётся.\n' >&2
+    exit "$rc"
+}
+trap 'on_error' ERR
+
 # --- Бэкап для восстановления ------------------------------------------------
+# A-05: доверенный каталог бэкапа — только root-owned каталог внутри
+# /var/lib/v2rayn-liberty/backups. Путь из install-state.json (каталог состояния
+# принадлежит пользователю!) сам по себе доверием не пользуется: root не возвращает
+# в /etc данные из-под контроля непривилегированного процесса.
+backup_dir_is_trusted() {
+    local dir=$1 real owner mode
+    [[ -d $dir ]] || return 1
+    if [[ -L $dir ]]; then
+        printf '[uninstall] ВНИМАНИЕ: %s — симлинк, каталог бэкапа не принимается\n' "$dir" >&2
+        return 1
+    fi
+    real=$(realpath -- "$dir" 2>/dev/null) || return 1
+    if [[ $real != "$(realpath -m -- "$BACKUP_ROOT")"/* ]]; then
+        printf '[uninstall] ВНИМАНИЕ: %s вне %s — не восстанавливаем (A-05)\n' "$real" "$BACKUP_ROOT" >&2
+        return 1
+    fi
+    if [[ -z $ROOT_PREFIX ]]; then
+        owner=$(stat -c '%U:%G' -- "$real")
+        if [[ $owner != root:root ]]; then
+            printf '[uninstall] ВНИМАНИЕ: бэкап %s принадлежит %s, а не root:root — не восстанавливаем (A-05)\n' \
+                "$real" "$owner" >&2
+            return 1
+        fi
+        mode=$(stat -c '%a' -- "$real")
+        if (( (8#$mode & 8#022) != 0 )); then
+            printf '[uninstall] ВНИМАНИЕ: бэкап %s доступен на запись группе/другим (0%s) — не восстанавливаем\n' \
+                "$real" "$mode" >&2
+            return 1
+        fi
+    fi
+    return 0
+}
+
+accept_backup_dir() {
+    backup_dir_is_trusted "$1" || return 1
+    BACKUP_DIR=$1
+    return 0
+}
+
 resolve_backup_dir() {
     if [[ -n $BACKUP_ARG ]]; then
         [[ -d $BACKUP_ARG ]] || die "нет каталога бэкапа: $BACKUP_ARG"
-        BACKUP_DIR=$(cd "$BACKUP_ARG" && pwd)
+        accept_backup_dir "$(cd "$BACKUP_ARG" && pwd)" \
+            || die "--backup $BACKUP_ARG не принят: нужен root-owned каталог внутри $BACKUP_ROOT (A-05)"
         return 0
     fi
+    local first last
     if [[ -f $INSTALL_STATE ]]; then
-        local first last
         # firstBackupDir — состояние ДО первой установки; пустое значение означает
         # «до установки наших файлов не было», и тогда восстанавливать нечего.
         if grep -q '"firstBackupDir"' "$INSTALL_STATE"; then
             first=$(grep -o '"firstBackupDir"[[:space:]]*:[[:space:]]*"[^"]*"' "$INSTALL_STATE" \
                 | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/' | head -n 1 || true)
-            if [[ -n $first && -d $first ]]; then
-                BACKUP_DIR=$first
+            if [[ -n $first ]]; then
+                accept_backup_dir "$first" || BACKUP_DIR=""
             else
                 BACKUP_DIR=""
             fi
@@ -142,8 +215,8 @@ resolve_backup_dir() {
         fi
         last=$(grep -o '"backupDir"[[:space:]]*:[[:space:]]*"[^"]*"' "$INSTALL_STATE" \
             | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/' | head -n 1 || true)
-        if [[ -n $last && -d $last ]]; then
-            BACKUP_DIR=$last
+        if [[ -n $last ]]; then
+            accept_backup_dir "$last" || BACKUP_DIR=""
             return 0
         fi
     fi
@@ -151,7 +224,7 @@ resolve_backup_dir() {
         local latest
         latest=$(find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | LC_ALL=C sort | tail -n 1 || true)
         if [[ -n $latest ]]; then
-            BACKUP_DIR="$BACKUP_ROOT/$latest"
+            accept_backup_dir "$BACKUP_ROOT/$latest" || BACKUP_DIR=""
             return 0
         fi
     fi
@@ -228,11 +301,41 @@ fi
 
 # --- 2. Файлы: восстановление бэкапов или удаление ---------------------------
 section "2. Файлы (восстановление бэкапов / удаление)"
+
+# A-05: то, что root вернёт в /etc, повторно проверяется по содержимому. Каталог
+# бэкапа уже root-owned, но проверка дешёвая: подменённый sudoers с `ALL` или unit
+# с `User=root` не должны попасть в /etc даже при ошибке в правах каталога.
+validate_restored_file() {
+    local rel=$1 src=$2 unit_user unit_group
+    case $rel in
+        etc/sudoers.d/*)
+            validate_sudoers_file "$src" "$TARGET_USER"
+            ;;
+        etc/systemd/system/*)
+            unit_user=$(sed -n 's/^User=//p' "$src" | head -n 1)
+            unit_group=$(sed -n 's/^Group=//p' "$src" | head -n 1)
+            validate_unit_file "$src" "${unit_user:-$TARGET_USER}" \
+                "${unit_group:-$TARGET_GROUP}" "$APP_DIR"
+            ;;
+        *) return 0 ;;
+    esac
+}
+
 restore_file() {
-    local src=$1 path=$2
+    local src=$1 path=$2 rel=$3 mode=0644
+    case $rel in
+        *sudoers.d/*)     mode=0440 ;;
+        *bin/v2rayn-ctl)  mode=0755 ;;
+    esac
     mkdir -p "$(dirname "$path")"
     rm -f "$path"
-    cp -a "$src" "$path"
+    # Владельца/режим не наследуем от источника: у /etc-файлов они нормализуются
+    # (A-05), иначе восстановленный файл мог бы остаться user-owned.
+    cp -a --no-preserve=ownership "$src" "$path"
+    chmod "$mode" "$path"
+    if [[ -z $ROOT_PREFIX ]]; then
+        chown root:root "$path"
+    fi
 }
 restore_or_remove() {
     local path=$1 display=$2 rel src
@@ -240,7 +343,13 @@ restore_or_remove() {
     rel=${rel#/}
     src="$BACKUP_DIR/files/$rel"
     if [[ -n $BACKUP_DIR && -e $src ]]; then
-        do_or_plan "восстановить $display из $src" restore_file "$src" "$path"
+        if ! validate_restored_file "$rel" "$src"; then
+            RESTORE_FAILED=1
+            printf '  [uninstall] ПРОПУСК: %s не прошёл проверку содержимого (A-05) —\n' "$display" >&2
+            printf '              оставляю установленный файл; восстановите вручную после проверки\n' >&2
+            return 0
+        fi
+        do_or_plan "восстановить $display из $src" restore_file "$src" "$path" "$rel"
     elif [[ -e $path || -L $path ]]; then
         do_or_plan "удалить $display (создан install)" rm -f "$path"
     else
@@ -280,6 +389,12 @@ section "2b. Комплект SRS (G-07)"
 remove_seeded_srss() {
     local name
     for name in "$@"; do
+        # A-05: имена берутся из install-state.json (user-writable) — только
+        # безопасный basename <tag>.srs, иначе rm -f ушёл бы по чужому пути.
+        if ! srs_name_ok "$name"; then
+            printf '  [uninstall] пропуск небезопасного имени SRS: %s\n' "$name" >&2
+            continue
+        fi
         rm -f "$SRS_RUNTIME_DIR/$name"
     done
     rmdir "$SRS_RUNTIME_DIR" 2>/dev/null || true
@@ -327,3 +442,11 @@ else
     printf '\n=== удаление завершено ===\n'
 fi
 printf '  удалено/восстановлено согласно плану выше; бэкап: %s\n' "${BACKUP_DIR:-нет}"
+
+# A-05/A-17: если часть /etc-файлов не восстановлена (не прошли проверку содержимого),
+# это не «тихий успех»: оператор должен увидеть код возврата.
+if ((RESTORE_FAILED)); then
+    printf '\n[uninstall] ВНИМАНИЕ: часть файлов не восстановлена — не прошли проверку (A-05), см. выше\n' >&2
+    exit 1
+fi
+exit 0

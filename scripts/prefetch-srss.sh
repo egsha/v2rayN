@@ -22,6 +22,9 @@
 #   --dir DIR         каталог локального комплекта (по умолчанию <repo>/packaging/srss)
 #   --timeout SEC     таймаут одного HTTP-запроса (по умолчанию 20)
 #   --retries N       повторов на файл (по умолчанию 1)
+#   --owner USER:GRP  владелец догруженных файлов в режиме --fill (A-11: root не
+#                     должен оставлять в каталоге данных пользователя root-owned SRS);
+#                     применяется только при запуске от root
 #   --soft            нет сети/ошибка загрузки → предупреждение и код 0
 #                     (так вызывает install.sh: установка не должна ломаться)
 #   --strict          любая ошибка → код 1 (по умолчанию для --check/--update)
@@ -52,6 +55,7 @@ DIR_ARG=""
 DEST_DIR=""
 TIMEOUT=20
 RETRIES=1
+OWNER=""
 SOFT=0
 DRY_RUN=0
 QUIET=0
@@ -72,6 +76,7 @@ while (($#)); do
         --dir)      DIR_ARG=${2:?--dir требует каталог}; shift 2 ;;
         --timeout)  TIMEOUT=${2:?--timeout требует секунды}; shift 2 ;;
         --retries)  RETRIES=${2:?--retries требует число}; shift 2 ;;
+        --owner)    OWNER=${2:?--owner требует USER:GROUP}; shift 2 ;;
         --soft)     SOFT=1; shift ;;
         --strict)   SOFT=0; shift ;;
         --dry-run)  DRY_RUN=1; shift ;;
@@ -83,6 +88,17 @@ done
 
 [[ $TIMEOUT =~ ^[0-9]+$ ]] && ((TIMEOUT > 0)) || die "--timeout: ожидается положительное число секунд"
 [[ $RETRIES =~ ^[0-9]+$ ]] || die "--retries: ожидается число"
+if [[ -n $OWNER ]]; then
+    [[ $OWNER =~ ^[A-Za-z_][A-Za-z0-9_.-]*:[A-Za-z_][A-Za-z0-9_.-]*$ ]] \
+        || die "--owner: ожидается USER:GROUP, получено '$OWNER'"
+fi
+
+# A-11: только root может менять владельца; иначе тихо оставляем как есть.
+apply_owner() {
+    [[ -n $OWNER ]] || return 0
+    [[ $(id -u) -eq 0 ]] || return 0
+    chown "$OWNER" "$1"
+}
 
 # Где лежит комплект: явный --dir, иначе packaging/srss (репозиторий), иначе
 # share/srss (распакованный дистрибутив — там файлы лежат именно так).
@@ -318,6 +334,7 @@ fill)
                 printf '  [dry-run] скопировать %s → %s (из комплекта, без сети)\n' "$file" "$DEST_DIR"
             else
                 install -m 0644 "$SRC_DIR/$file" "$target"
+                apply_owner "$target"
                 printf '  [скопирован] %s (из локального комплекта, без сети)\n' "$file"
             fi
             filled=$((filled + 1))
@@ -345,6 +362,7 @@ fill)
             rm -f "$tmp"
         else
             mv -f "$tmp" "$target"
+            apply_owner "$target"
             printf '  [догружен]   %s\n' "$file"
         fi
         filled=$((filled + 1))
