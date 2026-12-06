@@ -531,7 +531,8 @@ if ((!DRY_RUN)); then
         # A-05: каталог бэкапа — 0700 и только root (в песочнице — владелец песочницы);
         # пользователю он НЕ отдаётся: uninstall восстановит из него файлы от root.
         install -d -m 0700 "$BACKUP_ROOT" "$BACKUP_DIR" "$BACKUP_DIR/files"
-        chown "$TARGET_USER:$TARGET_GROUP" "$STATE_DIR" 2>/dev/null || true
+        # Владелец state-каталога нормализуется безусловно в ensure_state_dir (N-01),
+        # а не здесь: на чистой установке бэкапов нет, и эта ветка не выполняется.
     else
         note "перезаписываемых файлов нет — каталог бэкапа не создаётся"
         BACKUP_DIR=""
@@ -767,6 +768,35 @@ collect_seeded_srss
 failpoint after-srss
 
 plan_or "systemctl daemon-reload (юнит не включается и не запускается)" systemd_reload
+
+# --- 6b. Каталог состояния (N-01, high functional) --------------------------
+# В ~/.local/state/v2rayN-Liberty приложение под $TARGET_USER пишет token,
+# control.json, clash-api.json (ControlEndpointManager, R-04/R5) и incidents.log
+# (IncidentJournal, R6). Каталог создаёт root-инсталлятор, поэтому владелец/режим
+# обязаны быть нормализованы здесь, а не в ветке BACKUP_DIR_CREATED: на чистой
+# установке (нет старых unit/sudoers/CLI//opt) бэкапов нет, ветка не выполняется,
+# и каталог оставался root:root 0755 — control layer не мог записать ни один файл.
+# ensure_state_dir идемпотентен: чинит и уже существующий каталог после такой установки.
+ensure_state_dir() {
+    local parent p
+    parent=$(dirname "$STATE_DIR")            # <home>/.local/state
+    # Родители (.local, .local/state): создаются от root, но принадлежать должны
+    # пользователю — иначе путь к state-каталогу для него непроходим/нерасширяем.
+    install -d -m 0755 "$parent"
+    if [[ -n $ROOT_PREFIX ]]; then
+        # Песочница: установка идёт от непривилегированного пользователя, -o/-g
+        # невозможны (и не нужны) — каталог уже принадлежит ему.
+        install -d -m 0700 "$STATE_DIR"
+        return 0
+    fi
+    for p in "$(dirname "$parent")" "$parent"; do
+        [[ -d $p && ! -L $p ]] || continue
+        chown "$TARGET_USER:$TARGET_GROUP" "$p" 2>/dev/null || true
+    done
+    install -d -m 0700 -o "$TARGET_USER" -g "$TARGET_GROUP" "$STATE_DIR"
+    note "state:      $STATE_DIR — 0700, владелец $TARGET_USER:$TARGET_GROUP (N-01)"
+}
+plan_or "каталог состояния → $STATE_DIR (0700, $TARGET_USER:$TARGET_GROUP)" ensure_state_dir
 
 write_state() {
     mkdir -p "$STATE_DIR"

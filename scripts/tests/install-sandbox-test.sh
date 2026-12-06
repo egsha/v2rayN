@@ -275,6 +275,73 @@ regen_manifest "$SRC_P"
 expect_fail_msg "G4: unit с ExecStartPre отвергается allowlist'ом ключей" \
     'ExecStartPre' bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SRC_P" --allow-untrusted-source
 
+# --- G5…G12. Директивы включения sudoers (A-01, W10-F) ----------------------
+# `#` — комментарий ТОЛЬКО если это не директива включения: sudoers(5) (visudo
+# 1.9.17) принимает `#include`/`#includedir` («also accepted», совместимость с
+# <1.9.1) и исполняет их при каждом вызове sudo, а `@include`/`@includedir` —
+# штатный синтаксис 1.9.1+. Такой файл синтаксически валиден (visudo -cf → parsed
+# OK), проходит сверку «3 строки R-01» и раньше ставился от root с rc=0, после чего
+# пользовательский include с `ALL` давал root-эскалацию. Проверяем, что валидатор
+# отвергает все четыре формы, что установка падает ДО записи файла, и что обычный
+# sudoers (с комментариями) по-прежнему ставится.
+INC_DIR=$(mktemp -d)
+printf 'egsha ALL=(ALL) NOPASSWD: ALL\n' > "$INC_DIR/evil.include"
+chmod 0600 "$INC_DIR/evil.include"
+mkdir -p "$INC_DIR/conf.d"
+printf 'egsha ALL=(ALL) NOPASSWD: ALL\n' > "$INC_DIR/conf.d/99-all"
+
+make_include_source() {  # make_include_source DEST DIRECTIVE
+    local dest=$1 directive=$2
+    make_source_copy "$dest"
+    printf '%s\n' "$directive" >> "$dest/packaging/sudoers.d/90-v2rayn-liberty"
+    regen_manifest "$dest"
+}
+
+SRC_INC="$TMP_SRC/tampered-include"
+make_include_source "$SRC_INC" "#include $INC_DIR/evil.include"
+SB_G5=$(mktemp -d)
+expect_fail_msg "G5: sudoers с #include отвергается (A-01)" 'директивы include запрещены' \
+    bash "$SCRIPTS_DIR/install.sh" --root "$SB_G5" --source "$SRC_INC" --allow-untrusted-source
+check "G6: файл с #include не установлен" test ! -e "$SB_G5/etc/sudoers.d/90-v2rayn-liberty"
+
+SRC_IDIR="$TMP_SRC/tampered-includedir"
+make_include_source "$SRC_IDIR" "#includedir $INC_DIR/conf.d"
+SB_G7=$(mktemp -d)
+expect_fail_msg "G7: sudoers с #includedir отвергается (A-01)" 'директивы include запрещены' \
+    bash "$SCRIPTS_DIR/install.sh" --root "$SB_G7" --source "$SRC_IDIR" --allow-untrusted-source
+check "G8: файл с #includedir не установлен" test ! -e "$SB_G7/etc/sudoers.d/90-v2rayn-liberty"
+
+SRC_AT="$TMP_SRC/tampered-at-include"
+make_include_source "$SRC_AT" "@include $INC_DIR/evil.include"
+SB_G9=$(mktemp -d)
+expect_fail_msg "G9: sudoers с @include (синтаксис 1.9.1+) отвергается (A-01)" \
+    'директивы include запрещены' \
+    bash "$SCRIPTS_DIR/install.sh" --root "$SB_G9" --source "$SRC_AT" --allow-untrusted-source
+check "G10: файл с @include не установлен" test ! -e "$SB_G9/etc/sudoers.d/90-v2rayn-liberty"
+
+sudoers_validator_matrix() {
+    # shellcheck source=/dev/null
+    . "$SCRIPTS_DIR/lib/v2rayn-validate.sh"
+    local dir
+    dir=$(mktemp -d)
+    # Комментарии и пустые строки — не директивы включения: файл обязан проходить.
+    { printf '# R-01: управление службой v2rayn-core\n\n'
+      cat "$SOURCE/packaging/sudoers.d/90-v2rayn-liberty"
+      printf '\n# хвостовой комментарий\n'; } > "$dir/comments"
+    validate_sudoers_file "$dir/comments" "$(id -un)" || return 1
+    # `# include` (пробел после решётки) — та же директива для sudo, тоже отказ.
+    { cat "$SOURCE/packaging/sudoers.d/90-v2rayn-liberty"
+      printf '# include %s/evil.include\n' "$INC_DIR"; } > "$dir/spaced"
+    validate_sudoers_file "$dir/spaced" "$(id -un)" 2>/dev/null && return 1
+    return 0
+}
+check "G11: обычный sudoers с комментариями проходит, '# include' — отвергается" \
+    sudoers_validator_matrix
+SB_G12=$(mktemp -d)
+expect "G12: контроль — обычный sudoers дистрибутива по-прежнему ставится" install_sb "$SB_G12"
+check "G13: установленный sudoers побайтово равен дистрибутивному (0440)" \
+    cmp -s "$SOURCE/packaging/sudoers.d/90-v2rayn-liberty" "$SB_G12/etc/sudoers.d/90-v2rayn-liberty"
+
 # --- H. Лишние файлы вне манифеста (A-10) -----------------------------------
 SRC_X="$TMP_SRC/extra-file"
 mkdir -p "$SRC_X"
@@ -326,6 +393,19 @@ printf 'egsha ALL=(ALL) NOPASSWD: ALL\n' >> "$BACKUP_J/files/etc/sudoers.d/90-v2
 expect_fail "J5: uninstall не восстанавливает подменённый из бэкапа sudoers" uninstall_sb "$SB_J"
 check "J6: в установленном sudoers нет строки ALL из подменённого бэкапа" \
     test "$(grep -c 'NOPASSWD: ALL' "$SB_J/etc/sudoers.d/90-v2rayn-liberty" || true)" = "0"
+
+# A-01 (W10-F): путь восстановления бэкапов использует тот же validate_sudoers_file
+# (uninstall.sh → validate_restored_file), поэтому бэкап с директивой включения тоже
+# не должен вернуться в /etc: include читал бы пользовательский файл при каждом sudo.
+SB_J2=$(mktemp -d)
+seed_preinstall "$SB_J2"
+expect "J7: install для проверки бэкапа sudoers с #include" install_sb "$SB_J2"
+BACKUP_J2=$(find "$SB_J2/var/lib/v2rayn-liberty/backups" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+printf '#include %s/evil.include\n' "$INC_DIR" >> "$BACKUP_J2/files/etc/sudoers.d/90-v2rayn-liberty"
+expect_fail_msg "J8: uninstall не восстанавливает бэкап sudoers с #include (A-01)" \
+    'директивы include запрещены' uninstall_sb "$SB_J2"
+check "J9: в установленном sudoers нет директивы include" \
+    test "$(grep -c '^#include' "$SB_J2/etc/sudoers.d/90-v2rayn-liberty" || true)" = "0"
 
 # --- K. --user для другого имени (A-14) ------------------------------------
 expect_fail_msg "K1: --user с чужим именем отвергается (A-14)" 'A-14' \
@@ -408,7 +488,40 @@ expect_fail_msg "O1: build-dist отвергает ядро, не совпада
         --out "$(mktemp -d)" --version w10-a16-test
 rm -rf "$CORE_TMP"
 
-rm -rf "$SB_A" "$SB_C" "$SB_D" "$SB_E" "$SB_F" "$SB_G" "$SB_I" "$SB_J" "$SB_L" "$SB_N" "$TMP_SRC" "$M_DIR"
+# --- P. state-каталог: владелец и режим (N-01, W10-F) -----------------------
+# В ~/.local/state/v2rayN-Liberty приложение под целевым пользователем пишет
+# token/control.json/clash-api.json (ControlEndpointManager, R-04/R5) и
+# incidents.log (IncidentJournal, R6). Каталог создаёт root-инсталлятор, поэтому
+# после установки он обязан принадлежать пользователю и быть 0700; раньше chown
+# выполнялся только в ветке BACKUP_DIR_CREATED, т.е. только при наличии старых
+# файлов, и чистая установка оставляла root:root 0755 → control layer не работал.
+SB_P=$(mktemp -d)
+STATE_P="$SB_P/home/$(id -un)/.local/state/v2rayN-Liberty"
+mkdir -p "$STATE_P"
+chmod 0755 "$STATE_P"       # состояние после дефектной установки W10
+expect "P1: install поверх state-каталога 0755 (как после W10)" install_sb "$SB_P"
+check "P2: существующий state-каталог нормализован в 0700 целевого пользователя (N-01)" \
+    test "$(stat -c '%U:%G %a' "$STATE_P")" = "$(id -un):$(id -gn) 700"
+state_writable() {
+    local probe="$STATE_P/.write-probe"
+    ( umask 077 && printf 'probe' > "$probe" ) || return 1
+    rm -f "$probe"
+}
+check "P3: каталог доступен на запись целевому пользователю (control.json/token)" state_writable
+check "P4: install-state.json принадлежит целевому пользователю" \
+    test "$(stat -c '%U:%G' "$STATE_P/install-state.json")" = "$(id -un):$(id -gn)"
+
+SB_P2=$(mktemp -d)
+STATE_P2="$SB_P2/home/$(id -un)/.local/state/v2rayN-Liberty"
+check "P5: до установки state-каталога нет (чистый сценарий)" test ! -e "$STATE_P2"
+expect "P6: чистая установка без единого бэкапа (BACKUP_DIR_CREATED=0)" install_sb "$SB_P2"
+check "P7: созданный каталог — 0700, владелец целевой пользователь (N-01)" \
+    test "$(stat -c '%U:%G %a' "$STATE_P2")" = "$(id -un):$(id -gn) 700"
+check "P8: родительские каталоги проходимы и принадлежат пользователю" \
+    test "$(stat -c '%U:%G %a' "$SB_P2/home/$(id -un)/.local/state")" = "$(id -un):$(id -gn) 755"
+
+rm -rf "$SB_A" "$SB_C" "$SB_D" "$SB_E" "$SB_F" "$SB_G" "$SB_G5" "$SB_G7" "$SB_G9" "$SB_G12" \
+    "$SB_I" "$SB_J" "$SB_J2" "$SB_L" "$SB_N" "$SB_P" "$SB_P2" "$TMP_SRC" "$M_DIR" "$INC_DIR"
 
 printf '\n %-3s %-6s %s\n' "№" "статус" "проверка"
 printf ' %s\n' "------------------------------------------------------------"

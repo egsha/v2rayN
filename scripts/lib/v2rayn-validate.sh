@@ -54,7 +54,8 @@ v2_unit_section() {
 
 # validate_sudoers_file FILE USER
 #   Эталон R-01 — ровно три строки (порядок фиксирован), без `|`, без wildcard,
-#   без ALL в командном поле. Комментарии и пустые строки допустимы.
+#   без ALL в командном поле. Комментарии и пустые строки допустимы, но директивы
+#   включения — нет (A-01: sudoers(5) исполняет `#include`/`#includedir`).
 validate_sudoers_file() {
     local file=$1 user=$2 line i
     local -a rules=() expected=()
@@ -64,6 +65,19 @@ validate_sudoers_file() {
     fi
     while IFS= read -r line || [[ -n $line ]]; do
         line=$(v2_trim "$line")
+        # A-01 (critical, W10-F): `#` — комментарий ТОЛЬКО если это не директива
+        # включения. sudoers(5) (visudo 1.9.17): «#include и #includedir also
+        # accepted» для совместимости с <1.9.1, а «pound sign (#) is used to
+        # indicate a comment unless it is part of a #include directive». Файл с
+        # `#include /tmp/evil` синтаксически валиден, проходит visudo -cf и раньше
+        # ставился от root с rc=0: сверка с эталоном R-01 видела 3 правила, а sudo
+        # при каждом вызове читал пользовательский include (root-эскалация).
+        # `@include`/`@includedir` — штатный синтаксис 1.9.1+, запрещён так же.
+        if [[ $line =~ ^#[[:space:]]*(include|includedir)([[:space:]]|$) ]] \
+            || [[ $line =~ ^@(include|includedir)([[:space:]]|$) ]]; then
+            printf 'sudoers: директивы include запрещены (A-01): %s\n' "$line" >&2
+            return 1
+        fi
         [[ -z $line || ${line:0:1} == '#' ]] && continue
         rules+=("$line")
     done <"$file"
