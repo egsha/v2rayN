@@ -637,6 +637,51 @@ namespace ServiceLib.Resx {
         }
         
         /// <summary>
+        ///   查找类似 Download (Mbit/s) 的本地化字符串。
+        /// </summary>
+        public static string LvTestDownloadSpeed {
+            get {
+                return ResourceManager.GetString("LvTestDownloadSpeed", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 Upload (Mbit/s) 的本地化字符串。
+        /// </summary>
+        public static string LvTestUploadSpeed {
+            get {
+                return ResourceManager.GetString("LvTestUploadSpeed", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 Testing servers: {0}/{1} (errors: {2}) 的本地化字符串。
+        /// </summary>
+        public static string SpeedtestingProgress {
+            get {
+                return ResourceManager.GetString("SpeedtestingProgress", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 Testing upload... 的本地化字符串。
+        /// </summary>
+        public static string SpeedtestingUpload {
+            get {
+                return ResourceManager.GetString("SpeedtestingUpload", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 Stop server testing 的本地化字符串。
+        /// </summary>
+        public static string menuStopSpeedtest {
+            get {
+                return ResourceManager.GetString("menuStopSpeedtest", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   查找类似 TLS 的本地化字符串。
         /// </summary>
         public static string LvTLS {

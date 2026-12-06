@@ -157,6 +157,21 @@ public class SpeedTestItem
     public string UdpTestTarget { get; set; }
     public int? SpeedTestPageSize { get; set; }
     public int? SpeedTestDelayInterval { get; set; }
+
+    /// <summary>URL upload-замера (R3), POST с телом фиксированного размера.</summary>
+    public string? SpeedTestUploadUrl { get; set; }
+
+    /// <summary>Размер тела upload-замера, МБ.</summary>
+    public int? SpeedTestUploadSizeMb { get; set; }
+
+    /// <summary>Запускать фоновый тест всех серверов после успешного обновления подписки (R3).</summary>
+    public bool? AutoTestAfterSubscriptionUpdate { get; set; }
+
+    /// <summary>Максимум одновременных тестов в фоновом прогоне (жёсткий предел — SpeedtestBatchQueue).</summary>
+    public int? AutoTestConcurrency { get; set; }
+
+    /// <summary>Таймаут одного узла в фоновом прогоне, секунды.</summary>
+    public int? AutoTestNodeTimeoutSeconds { get; set; }
 }
 
 public class RoutingBasicItem

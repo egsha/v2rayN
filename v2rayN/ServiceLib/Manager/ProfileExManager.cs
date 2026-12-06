@@ -154,6 +154,15 @@ public class ProfileExManager
         IndexIdEnqueue(indexId);
     }
 
+    /// <summary>Скорость upload, МБ/с (R3).</summary>
+    public void SetTestSpeedUp(string indexId, decimal speedUp)
+    {
+        var profileEx = GetProfileExItem(indexId);
+
+        profileEx.SpeedUp = speedUp;
+        IndexIdEnqueue(indexId);
+    }
+
     public void SetTestMessage(string indexId, string message)
     {
         var profileEx = GetProfileExItem(indexId);

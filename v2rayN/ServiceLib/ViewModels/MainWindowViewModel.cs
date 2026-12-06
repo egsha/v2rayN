@@ -564,8 +564,27 @@ public partial class MainWindowViewModel : MyReactiveObject
     {
         await Task.Run(async () =>
         {
-            var handler = new SubscriptionHandler(_config, blProxy, UpdateTaskHandler);
+            // UpdateTaskHandler получает success=true только завершающим вызовом SubscriptionHandler,
+            // когда хотя бы одна подписка обновилась (UpdateService шлёт true и в других сценариях,
+            // поэтому хук нельзя ставить в сам UpdateTaskHandler — только здесь).
+            var updated = false;
+            var handler = new SubscriptionHandler(_config, blProxy, async (success, msg) =>
+            {
+                if (success)
+                {
+                    updated = true;
+                }
+
+                await UpdateTaskHandler(success, msg);
+            });
             await handler.UpdateProcess(subId);
+
+            if (updated)
+            {
+                // R3: хук «после успешного обновления подписки» — фоновый тест всех серверов
+                // (пинг + download + upload). UI не блокируется, повторное обновление отменяет прогон.
+                _ = SubscriptionSpeedtestTrigger.TryStartAsync(subId);
+            }
         });
     }
 

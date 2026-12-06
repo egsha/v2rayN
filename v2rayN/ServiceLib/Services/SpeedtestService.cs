@@ -190,11 +190,13 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
                 case ESpeedActionType.Speedtest:
                     // A skipped or failed test must not leave the last speed behind for sorting.
                     ProfileExManager.Instance.SetTestSpeed(it.IndexId, 0);
+                    ProfileExManager.Instance.SetTestSpeedUp(it.IndexId, 0);
                     await UpdateFunc(it.IndexId, "", message);
                     break;
 
                 case ESpeedActionType.Mixedtest:
                     ProfileExManager.Instance.SetTestSpeed(it.IndexId, 0);
+                    ProfileExManager.Instance.SetTestSpeedUp(it.IndexId, 0);
                     await UpdateFunc(it.IndexId, message, message);
                     break;
             }
@@ -462,7 +464,13 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
                 {
                     if (delay > 0)
                     {
-                        await DoSpeedTest(it, completedIds, innerCt);
+                        var downloadSpeed = await DoSpeedTest(it, completedIds, innerCt);
+                        // Upload (R3): тестируем только узел, который ответил и скачал данные,
+                        // иначе «мёртвый» узел тратит второй таймаут впустую.
+                        if (downloadSpeed > 0)
+                        {
+                            await DoUploadTest(it, innerCt);
+                        }
                     }
                     else
                     {
@@ -532,7 +540,7 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
         return responseTime;
     }
 
-    private async Task DoSpeedTest(ServerTestItem it,
+    private async Task<decimal> DoSpeedTest(ServerTestItem it,
         ConcurrentDictionary<string, byte> completedIds, CancellationToken ct = default)
     {
         await UpdateFunc(it.IndexId, "", ResUI.Speedtesting);
@@ -548,16 +556,61 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
             Handler = handler,
             DisposeHandler = true,
         };
+        var measured = 0m;
         await downloadHandle.DownloadDataAsync(url, async (success, msg) =>
         {
-            decimal.TryParse(msg, out var dec);
-            if (dec > 0)
+            // msg — либо «#0.0» МБ/с, либо текст ошибки; TryParseMBps отсеивает служебные строки.
+            if (SpeedUnit.TryParseMBps(msg, out var dec))
             {
+                measured = dec;
                 ProfileExManager.Instance.SetTestSpeed(it.IndexId, dec);
             }
             await UpdateFunc(it.IndexId, "", msg);
         }, linkedCt);
         completedIds.TryAdd(it.IndexId, 0);
+        return measured;
+    }
+
+    /// <summary>
+    ///     Upload-замер (R3): POST с телом фиксированного размера через SOCKS-порт узла.
+    ///     Время ограничено <c>SpeedTestTimeout</c>, чтобы «мёртвый» узел не держал воркер.
+    /// </summary>
+    private async Task<decimal> DoUploadTest(ServerTestItem it, CancellationToken ct = default)
+    {
+        await UpdateFunc(it.IndexId, "", ResUI.SpeedtestingUpload);
+
+        using var handler = HttpClientHelper.CreateProxySocketsHttpHandler(it.Port, new());
+        var speedTest = _config.SpeedTestItem;
+        var url = speedTest.SpeedTestUploadUrl;
+        if (url.IsNullOrEmpty())
+        {
+            url = Global.SpeedTestUploadUrls.First();
+        }
+        var sizeMb = Math.Clamp(speedTest.SpeedTestUploadSizeMb ?? Global.SpeedTestUploadSizeMbDefault,
+            1, Global.SpeedTestUploadSizeMbMax);
+        var payloadBytes = (long)sizeMb * (long)SpeedUnit.BytesInMegabyte;
+
+        var timeout = Math.Max(speedTest.SpeedTestTimeout, Global.SpeedTestAutoNodeTimeoutSecondsMin);
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+
+        using var uploader = new DownloaderHelper
+        {
+            Handler = handler,
+            DisposeHandler = false,
+        };
+        var measured = 0m;
+        await uploader.UploadDataAsync4Speed(url, payloadBytes, msg =>
+        {
+            if (SpeedUnit.TryParseMBps(msg, out var dec))
+            {
+                measured = dec;
+                ProfileExManager.Instance.SetTestSpeedUp(it.IndexId, dec);
+            }
+            _ = UpdateUpSpeedFunc(it.IndexId, msg);
+        }, linkedCts.Token);
+
+        return measured;
     }
 
     private async Task<int> DoUdpTest(ServerTestItem it,
@@ -657,5 +710,11 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
     private async Task UpdateIpInfoFunc(string indexId, string ip)
     {
         await _updateFunc?.Invoke(new() { IndexId = indexId, IpInfo = ip });
+    }
+
+    /// <summary>Публикация прогресса upload (R3): значение в МБ/с или служебный текст.</summary>
+    private async Task UpdateUpSpeedFunc(string indexId, string upSpeed)
+    {
+        await _updateFunc?.Invoke(new() { IndexId = indexId, UpSpeed = upSpeed });
     }
 }

@@ -531,11 +531,16 @@ public sealed partial class V2rayRuntime(
             {
                 try
                 {
+                    var updated = false;
                     await using var operation = await _operations.EnterOperationAsync(operationToken);
                     await _mutations.RunAsync(async () =>
                     {
                         var handler = new SubscriptionHandler(Config, useProxy, (success, message) =>
                         {
+                            if (success)
+                            {
+                                updated = true;
+                            }
                             var payload = new
                             {
                                 subscriptionId = id,
@@ -554,6 +559,14 @@ public sealed partial class V2rayRuntime(
                         await EnsureConfigSaveSucceededAsync(() => ConfigTextHandler.SaveConfig());
                         await UpdateSubscriptionTimestampLockedAsync(id);
                     }, operation.Token);
+
+                    if (updated)
+                    {
+                        // R3: после успешного обновления подписки — фоновый тест всех серверов.
+                        // StartSpeedTestAsync только ставит задачу и сразу возвращает OperationView.
+                        await StartSpeedTestAsync(new SpeedTestRequest(ESpeedActionType.Mixedtest), operation.Token);
+                    }
+
                     _events.Publish("profiles-changed", new { subscriptionId = id });
                 }
                 catch (OperationCanceledException) when (_operations.IsStopping || operationToken.IsCancellationRequested)

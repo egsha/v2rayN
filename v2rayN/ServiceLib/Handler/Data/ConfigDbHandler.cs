@@ -816,6 +816,7 @@ public static class ConfigDbHandler
                               StreamSecurity = t.StreamSecurity,
                               Delay = t33?.Delay ?? 0,
                               Speed = t33?.Speed ?? 0,
+                              SpeedUp = t33?.SpeedUp ?? 0,
                               Sort = t33?.Sort ?? 0,
                               IpInfo = t33?.IpInfo ?? string.Empty,
                               TodayDown = (t22?.TodayDown ?? 0).ToString("D16"),
@@ -838,6 +839,7 @@ public static class ConfigDbHandler
                 EServerColName.StreamSecurity => lstProfile.OrderBy(t => t.StreamSecurity).ToList(),
                 EServerColName.DelayVal => lstProfile.OrderBy(t => t.Delay).ToList(),
                 EServerColName.SpeedVal => lstProfile.OrderBy(t => t.Speed).ToList(),
+                EServerColName.SpeedUpVal => lstProfile.OrderBy(t => t.SpeedUp).ToList(),
                 EServerColName.IpInfo => lstProfile.OrderBy(t => t.IpInfo).ToList(),
                 EServerColName.SubRemarks => lstProfile.OrderBy(t => t.Subid).ToList(),
                 EServerColName.TodayDown => lstProfile.OrderBy(t => t.TodayDown).ToList(),
@@ -859,6 +861,7 @@ public static class ConfigDbHandler
                 EServerColName.StreamSecurity => lstProfile.OrderByDescending(t => t.StreamSecurity).ToList(),
                 EServerColName.DelayVal => lstProfile.OrderByDescending(t => t.Delay).ToList(),
                 EServerColName.SpeedVal => lstProfile.OrderByDescending(t => t.Speed).ToList(),
+                EServerColName.SpeedUpVal => lstProfile.OrderByDescending(t => t.SpeedUp).ToList(),
                 EServerColName.IpInfo => lstProfile.OrderByDescending(t => t.IpInfo).ToList(),
                 EServerColName.SubRemarks => lstProfile.OrderByDescending(t => t.Subid).ToList(),
                 EServerColName.TodayDown => lstProfile.OrderByDescending(t => t.TodayDown).ToList(),
@@ -889,6 +892,17 @@ public static class ConfigDbHandler
                 {
                     var maxSort = lstProfile.Max(t => t.Sort) + 10;
                     foreach (var item in lstProfile.Where(item => item.Speed <= 0))
+                    {
+                        ProfileExManager.Instance.SetSort(item.IndexId, maxSort);
+                    }
+
+                    break;
+                }
+            case EServerColName.SpeedUpVal:
+                {
+                    // Сортировка по upload: узлы без измерения уходят в конец, как и у download.
+                    var maxSort = lstProfile.Max(t => t.Sort) + 10;
+                    foreach (var item in lstProfile.Where(item => item.SpeedUp <= 0))
                     {
                         ProfileExManager.Instance.SetSort(item.IndexId, maxSort);
                     }

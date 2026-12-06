@@ -173,6 +173,28 @@ public class Global
         @"https://speed.cloudflare.com/__down?bytes=99999999",
     ];
 
+    /// <summary>
+    ///     Upload-эндпоинты для R3 (POST, тело игнорируется сервером):
+    ///     Cloudflare speed endpoint принимает POST /__up с любым телом.
+    /// </summary>
+    public static readonly List<string> SpeedTestUploadUrls =
+    [
+        @"https://speed.cloudflare.com/__up",
+    ];
+
+    /// <summary>Размер тела upload-замера по умолчанию и пределы (МБ).</summary>
+    public const int SpeedTestUploadSizeMbDefault = 10;
+    public const int SpeedTestUploadSizeMbMax = 100;
+
+    /// <summary>Фоновый прогон после обновления подписки: параллелизм по умолчанию и жёсткий предел.</summary>
+    public const int SpeedTestAutoConcurrencyDefault = 3;
+    public const int SpeedTestAutoConcurrencyMax = 8;
+
+    /// <summary>Таймаут одного узла фонового прогона (с) и его пределы.</summary>
+    public const int SpeedTestAutoNodeTimeoutSecondsDefault = 60;
+    public const int SpeedTestAutoNodeTimeoutSecondsMin = 10;
+    public const int SpeedTestAutoNodeTimeoutSecondsMax = 600;
+
     public static readonly List<string> SpeedPingTestUrls =
     [
         @"https://www.google.com/generate_204",

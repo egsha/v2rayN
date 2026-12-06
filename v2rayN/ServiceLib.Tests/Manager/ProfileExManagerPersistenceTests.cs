@@ -89,4 +89,30 @@ public class ProfileExManagerPersistenceTests
             await SQLiteHelper.Instance.DeleteAsync(new ProfileExItem { IndexId = newId });
         }
     }
+
+    [Test]
+    public async Task SaveTo_SpeedUp_ShouldPersistAndReadBack()
+    {
+        TestDatabase.Initialize();
+        var manager = new ProfileExManager();
+        var id = Guid.NewGuid().ToString("N");
+
+        try
+        {
+            manager.SetTestSpeed(id, 12.5m);
+            manager.SetTestSpeedUp(id, 6.25m);
+
+            await manager.SaveTo();
+
+            var saved = await SQLiteHelper.Instance.TableAsync<ProfileExItem>()
+                .Where(t => t.IndexId == id).FirstAsync();
+            // Хранение — МБ/с; 6.25 МБ/с = 50 Мбит/с в UI.
+            await saved.SpeedUp.Should().BeEqualTo(6.25m);
+            await SpeedUnit.MBpsToMbps(saved.SpeedUp).Should().BeEqualTo(50m);
+        }
+        finally
+        {
+            await SQLiteHelper.Instance.DeleteAsync(new ProfileExItem { IndexId = id });
+        }
+    }
 }

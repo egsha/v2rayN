@@ -42,6 +42,26 @@ public partial class ProfilesViewModel : MyReactiveObject
     [Reactive]
     public partial string ServerFilter { get; set; }
 
+    #region Speedtest progress (R3)
+
+    /// <summary>Идёт ли фоновый прогон теста всех серверов.</summary>
+    [Reactive]
+    public partial bool IsSpeedtestRunning { get; set; }
+
+    /// <summary>Текст прогресса: «Тест серверов: 12/29 (ошибок: 1)».</summary>
+    [Reactive]
+    public partial string SpeedtestProgressText { get; set; }
+
+    [Reactive]
+    public partial int SpeedtestProgressValue { get; set; }
+
+    [Reactive]
+    public partial int SpeedtestProgressMax { get; set; }
+
+    public ReactiveCommand<RxVoid, RxVoid> SpeedtestStopCmd { get; }
+
+    #endregion Speedtest progress (R3)
+
     #endregion ObservableCollection
 
     #region Menu
@@ -202,6 +222,11 @@ public partial class ProfilesViewModel : MyReactiveObject
         {
             await RemoveInvalidServerResult();
         });
+        SpeedtestStopCmd = ReactiveCommand.CreateFromTask(async () =>
+        {
+            StopBackgroundSpeedtest();
+            await Task.CompletedTask;
+        });
         //servers export
         Export2ClientConfigCmd = ReactiveCommand.CreateFromTask(async () =>
         {
@@ -258,6 +283,8 @@ public partial class ProfilesViewModel : MyReactiveObject
         SelectedSub = new();
         SelectedMoveToGroup = new();
 
+        AttachSpeedtestQueue();
+
         await RefreshSubscriptions();
         //await RefreshServers();
     }
@@ -293,6 +320,21 @@ public partial class ProfilesViewModel : MyReactiveObject
         if (result.Speed.IsNotEmpty())
         {
             item.SpeedVal = result.Speed ?? string.Empty;
+            // R-06: в модели/БД — МБ/с, в колонке UI — Мбит/с (×8), конвертация только здесь.
+            if (SpeedUnit.TryParseMBps(result.Speed, out var downMBps))
+            {
+                item.Speed = downMBps;
+                item.DownloadMbpsVal = SpeedUnit.FormatMbps(downMBps);
+            }
+        }
+        if (result.UpSpeed.IsNotEmpty())
+        {
+            item.SpeedUpVal = result.UpSpeed ?? string.Empty;
+            if (SpeedUnit.TryParseMBps(result.UpSpeed, out var upMBps))
+            {
+                item.SpeedUp = upMBps;
+                item.UploadMbpsVal = SpeedUnit.FormatMbps(upMBps);
+            }
         }
         if (result.IpInfo.IsNotEmpty())
         {
@@ -424,8 +466,12 @@ public partial class ProfilesViewModel : MyReactiveObject
                         Sort = t33?.Sort ?? 0,
                         Delay = t33?.Delay ?? 0,
                         Speed = t33?.Speed ?? 0,
+                        SpeedUp = t33?.SpeedUp ?? 0,
                         DelayVal = t33?.Delay != 0 ? $"{t33?.Delay}" : string.Empty,
                         SpeedVal = t33?.Speed > 0 ? $"{t33?.Speed}" : t33?.Message ?? string.Empty,
+                        DownloadMbpsVal = SpeedUnit.FormatMbps(t33?.Speed ?? 0),
+                        UploadMbpsVal = SpeedUnit.FormatMbps(t33?.SpeedUp ?? 0),
+                        SpeedUpVal = t33?.SpeedUp > 0 ? $"{t33?.SpeedUp}" : string.Empty,
                         IpInfo = t33?.IpInfo ?? string.Empty,
                         TodayDown = t22 == null ? "" : Utils.HumanFy(t22.TodayDown),
                         TodayUp = t22 == null ? "" : Utils.HumanFy(t22.TodayUp),
@@ -765,6 +811,74 @@ public partial class ProfilesViewModel : MyReactiveObject
     {
         _speedtestService?.ExitLoop();
     }
+
+    #region Background speedtest (R3)
+
+    /// <summary>Остановить фоновый прогон (кнопка Stop в списке серверов).</summary>
+    public void StopBackgroundSpeedtest()
+    {
+        SubscriptionSpeedtestTrigger.Queue.Stop();
+    }
+
+    private void AttachSpeedtestQueue()
+    {
+        var queue = SubscriptionSpeedtestTrigger.Queue;
+        queue.ProgressChanged += progress =>
+            RxSchedulers.MainThreadScheduler.Schedule(() => ApplySpeedtestProgress(progress));
+        queue.NodeCompleted += outcome =>
+            RxSchedulers.MainThreadScheduler.Schedule(() => ApplySpeedtestOutcome(outcome));
+    }
+
+    private void ApplySpeedtestProgress(SpeedtestBatchProgress progress)
+    {
+        if (progress.Total > 0 && progress.Done == 0)
+        {
+            // Старые значения не должны выглядеть как результат нового прогона.
+            foreach (var item in ProfileItems)
+            {
+                item.SpeedVal = string.Empty;
+                item.SpeedUpVal = string.Empty;
+                item.DownloadMbpsVal = string.Empty;
+                item.UploadMbpsVal = string.Empty;
+            }
+        }
+
+        SpeedtestProgressMax = progress.Total;
+        SpeedtestProgressValue = progress.Done;
+        IsSpeedtestRunning = progress.Total > 0 && SubscriptionSpeedtestTrigger.Queue.IsRunning;
+        SpeedtestProgressText = progress.Total <= 0
+            ? string.Empty
+            : string.Format(ResUI.SpeedtestingProgress, progress.Done, progress.Total, progress.Failed);
+    }
+
+    private void ApplySpeedtestOutcome(SpeedtestNodeOutcome outcome)
+    {
+        var item = ProfileItems.FirstOrDefault(it => it.IndexId == outcome.IndexId);
+        if (item is null)
+        {
+            return;
+        }
+
+        if (outcome.DelayMs > 0)
+        {
+            item.Delay = outcome.DelayMs;
+            item.DelayVal = outcome.DelayMs.ToString();
+        }
+        if (outcome.DownloadMBps > 0)
+        {
+            item.Speed = outcome.DownloadMBps;
+            item.SpeedVal = SpeedUnit.FormatMBps(outcome.DownloadMBps);
+            item.DownloadMbpsVal = SpeedUnit.FormatMbps(outcome.DownloadMBps);
+        }
+        if (outcome.UploadMBps > 0)
+        {
+            item.SpeedUp = outcome.UploadMBps;
+            item.SpeedUpVal = SpeedUnit.FormatMBps(outcome.UploadMBps);
+            item.UploadMbpsVal = SpeedUnit.FormatMbps(outcome.UploadMBps);
+        }
+    }
+
+    #endregion Background speedtest (R3)
 
     private async Task Export2ClientConfigAsync(bool blClipboard)
     {

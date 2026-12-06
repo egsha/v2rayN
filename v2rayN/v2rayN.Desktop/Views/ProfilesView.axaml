@@ -98,6 +98,34 @@
                         </Button.Content>
                     </Button>
 
+                    <!-- R3: видимый прогресс фонового прогона после обновления подписки -->
+                    <StackPanel
+                        Margin="{StaticResource MarginLr8}"
+                        VerticalAlignment="Center"
+                        IsVisible="{Binding IsSpeedtestRunning}"
+                        Orientation="Horizontal">
+                        <TextBlock
+                            VerticalAlignment="Center"
+                            Text="{Binding SpeedtestProgressText}" />
+                        <ProgressBar
+                            Width="120"
+                            Height="6"
+                            Margin="{StaticResource MarginLr8}"
+                            VerticalAlignment="Center"
+                            Maximum="{Binding SpeedtestProgressMax}"
+                            Minimum="0"
+                            Value="{Binding SpeedtestProgressValue}" />
+                        <Button
+                            x:Name="btnStopSpeedtest"
+                            Margin="{StaticResource MarginLr4}"
+                            Classes="IconButton"
+                            ToolTip.Tip="{x:Static resx:ResUI.menuStopSpeedtest}">
+                            <Button.Content>
+                                <PathIcon Data="{StaticResource SemiIconClose}" />
+                            </Button.Content>
+                        </Button>
+                    </StackPanel>
+
                 </StackPanel>
 
             </WrapPanel>
@@ -288,12 +316,21 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
+                    <!-- R3/R-06: в БД — МБ/с, в колонках — Мбит/с (×8), сортировка — по хранимому значению -->
                     <DataGridTextColumn
-                        Width="100"
-                        Binding="{Binding SpeedVal}"
-                        Header="{x:Static resx:ResUI.LvTestSpeed}"
+                        Width="130"
+                        Binding="{Binding DownloadMbpsVal}"
+                        Header="{x:Static resx:ResUI.LvTestDownloadSpeed}"
                         IsReadOnly="True"
+                        SortMemberPath="Speed"
                         Tag="SpeedVal" />
+                    <DataGridTextColumn
+                        Width="120"
+                        Binding="{Binding UploadMbpsVal}"
+                        Header="{x:Static resx:ResUI.LvTestUploadSpeed}"
+                        IsReadOnly="True"
+                        SortMemberPath="SpeedUp"
+                        Tag="SpeedUpVal" />
 
                     <DataGridTemplateColumn
                         Header="{x:Static resx:ResUI.LvTestIpInfo}"

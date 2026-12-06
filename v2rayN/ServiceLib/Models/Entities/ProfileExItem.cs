@@ -7,6 +7,10 @@ public class ProfileExItem
 
     public int Delay { get; set; }
     public decimal Speed { get; set; }
+
+    /// <summary>Скорость upload, МБ/с (R3; отображение — Мбит/с, см. SpeedUnit).</summary>
+    public decimal SpeedUp { get; set; }
+
     public int Sort { get; set; }
     public string? Message { get; set; }
     public string? IpInfo { get; set; }

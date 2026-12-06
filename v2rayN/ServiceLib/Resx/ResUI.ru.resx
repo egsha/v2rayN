@@ -888,6 +888,21 @@
   <data name="LvTestSpeed" xml:space="preserve">
     <value>Скорость (МБ/с)</value>
   </data>
+  <data name="LvTestDownloadSpeed" xml:space="preserve">
+    <value>Загрузка (Мбит/с)</value>
+  </data>
+  <data name="LvTestUploadSpeed" xml:space="preserve">
+    <value>Отдача (Мбит/с)</value>
+  </data>
+  <data name="SpeedtestingProgress" xml:space="preserve">
+    <value>Тест серверов: {0}/{1} (ошибок: {2})</value>
+  </data>
+  <data name="SpeedtestingUpload" xml:space="preserve">
+    <value>Тестирование отдачи...</value>
+  </data>
+  <data name="menuStopSpeedtest" xml:space="preserve">
+    <value>Остановить тест серверов</value>
+  </data>
   <data name="FailedToRunCore" xml:space="preserve">
     <value>Не удалось запустить ядро, см. сообщение</value>
   </data>

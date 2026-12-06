@@ -109,6 +109,41 @@ public class DownloaderHelper : IDisposable
         await using var stream = await downloader.DownloadFileTaskAsync(url, cancellationToken);
     }
 
+    /// <summary>
+    ///     Замер upload (R3): отправляет <paramref name="payloadBytes" /> байт методом POST на
+    ///     <paramref name="url" /> и возвращает пропускную способность в МБ/с (те же единицы, что у
+    ///     download-замера). Прогресс отдаётся строкой <c>#0.0</c> в МБ/с, как у download.
+    /// </summary>
+    public async Task<decimal> UploadDataAsync4Speed(string url, long payloadBytes, Action<string> onProgress,
+        CancellationToken cancellationToken = default)
+    {
+        if (url.IsNullOrEmpty())
+        {
+            throw new ArgumentNullException(nameof(url));
+        }
+
+        // HttpClient.Timeout = Infinite: ограничение времени задаёт вызывающий код через CancellationToken,
+        // иначе «мёртвый» узел держит воркер очереди до таймаута HttpClient (100 с по умолчанию).
+        using var client = new HttpClient(GetHandler(), false)
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
+        using var content = new UploadSpeedContent(payloadBytes,
+            onSample: mbps => onProgress.Invoke(SpeedUnit.FormatMBps(mbps)));
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = content,
+        };
+        request.Headers.TryAddWithoutValidation("Cache-Control", "no-store");
+
+        using var response = await client
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        return content.MBps;
+    }
+
     public async Task DownloadFileAsync(FileDownloadRequest request, Action<FileDownloadState> onProgress,
         CancellationToken cancellationToken = default)
     {

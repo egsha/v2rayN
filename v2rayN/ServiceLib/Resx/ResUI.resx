@@ -888,6 +888,21 @@
   <data name="LvTestSpeed" xml:space="preserve">
     <value>Speed (MB/s)</value>
   </data>
+  <data name="LvTestDownloadSpeed" xml:space="preserve">
+    <value>Download (Mbit/s)</value>
+  </data>
+  <data name="LvTestUploadSpeed" xml:space="preserve">
+    <value>Upload (Mbit/s)</value>
+  </data>
+  <data name="SpeedtestingProgress" xml:space="preserve">
+    <value>Testing servers: {0}/{1} (errors: {2})</value>
+  </data>
+  <data name="SpeedtestingUpload" xml:space="preserve">
+    <value>Testing upload...</value>
+  </data>
+  <data name="menuStopSpeedtest" xml:space="preserve">
+    <value>Stop server testing</value>
+  </data>
   <data name="FailedToRunCore" xml:space="preserve">
     <value>Failed to run Core, please check the prompt information</value>
   </data>

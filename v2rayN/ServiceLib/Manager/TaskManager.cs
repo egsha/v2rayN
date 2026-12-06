@@ -101,8 +101,14 @@ public class TaskManager
 
         foreach (var item in lstSubs)
         {
+            var updated = false;
             var handler = new SubscriptionHandler(_config, true, async (success, msg) =>
             {
+                if (success)
+                {
+                    updated = true;
+                }
+
                 await _updateFunc?.Invoke(success, msg);
                 if (success)
                 {
@@ -112,6 +118,14 @@ public class TaskManager
             await handler.UpdateProcess(item.Id);
             item.UpdateTime = updateTime;
             await ConfigDbHandler.AddSubItem(item);
+
+            if (updated)
+            {
+                // R3: после успешного авто-обновления подписки — фоновый тест всех серверов.
+                // Запуск не ждём: очередь работает в фоне и сама отменяет предыдущий прогон.
+                _ = SubscriptionSpeedtestTrigger.TryStartAsync(item.Id);
+            }
+
             await Task.Delay(1000);
         }
     }

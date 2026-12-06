@@ -172,6 +172,21 @@ public static class ConfigTextHandler
         {
             config.SpeedTestItem.UdpTestTarget = Global.UdpTestTargets.First();
         }
+        // R3: upload-замер и авто-прогон после обновления подписки.
+        if (config.SpeedTestItem.SpeedTestUploadUrl.IsNullOrEmpty())
+        {
+            config.SpeedTestItem.SpeedTestUploadUrl = Global.SpeedTestUploadUrls.First();
+        }
+        config.SpeedTestItem.SpeedTestUploadSizeMb = Math.Clamp(
+            config.SpeedTestItem.SpeedTestUploadSizeMb ?? Global.SpeedTestUploadSizeMbDefault,
+            1, Global.SpeedTestUploadSizeMbMax);
+        config.SpeedTestItem.AutoTestAfterSubscriptionUpdate ??= true;
+        config.SpeedTestItem.AutoTestConcurrency = Math.Clamp(
+            config.SpeedTestItem.AutoTestConcurrency ?? Global.SpeedTestAutoConcurrencyDefault,
+            1, Global.SpeedTestAutoConcurrencyMax);
+        config.SpeedTestItem.AutoTestNodeTimeoutSeconds = Math.Clamp(
+            config.SpeedTestItem.AutoTestNodeTimeoutSeconds ?? Global.SpeedTestAutoNodeTimeoutSecondsDefault,
+            Global.SpeedTestAutoNodeTimeoutSecondsMin, Global.SpeedTestAutoNodeTimeoutSecondsMax);
 
         config.Mux4RayItem ??= new()
         {
