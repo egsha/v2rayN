@@ -32,6 +32,7 @@ public class Config
     public SystemProxyItem SystemProxyItem { get; set; }
     public TunModeItem TunModeItem { get; set; }
     public UIItem UiItem { get; set; }
+    public WatchdogItem? WatchdogItem { get; set; }
     public WebDavItem WebDavItem { get; set; }
     public List<CoreTypeItem> CoreTypeItem { get; set; }
     public List<KeyEventItem> GlobalHotkeys { get; set; }

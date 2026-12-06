@@ -199,6 +199,51 @@ public class AutoSelectItem
     public bool IsEnabled => Enabled ?? true;
 }
 
+/// <summary>
+///     R6: параметры исполнителя устойчивости (watchdog). Все значения опциональны — дефолты
+///     и рамки задаёт <see cref="Services.WatchdogSettings" />, чтобы конфиг не мог устроить шторм
+///     (например, нулевой backoff или таймаут больше 5 с).
+/// </summary>
+public class WatchdogItem
+{
+    /// <summary>Watchdog включён. <c>null</c> трактуется как «включён» (дефолт Liberty).</summary>
+    public bool? Enabled { get; set; }
+
+    /// <summary>Период проверки живости, секунды (дефолт 60, рамки 15…3600).</summary>
+    public int CheckIntervalSeconds { get; set; }
+
+    /// <summary>Таймаут одного health-check, секунды (дефолт 5, рамки 1…5 — требование R6).</summary>
+    public int HealthTimeoutSeconds { get; set; }
+
+    /// <summary>Внешний адрес для сквозной проверки через туннель (дефолт <c>https://api.ipify.org</c>).</summary>
+    public string? HealthUrl { get; set; }
+
+    /// <summary>Максимум действий восстановления на один инцидент (дефолт 3, рамки 1…10).</summary>
+    public int MaxAttempts { get; set; }
+
+    /// <summary>Базовая пауза backoff перед повтором, секунды (дефолт 10, рамки 1…600).</summary>
+    public int BackoffBaseSeconds { get; set; }
+
+    /// <summary>Потолок backoff, секунды (дефолт 120, рамки base…3600).</summary>
+    public int BackoffMaxSeconds { get; set; }
+
+    /// <summary>Пауза после исчерпания попыток, секунды (дефолт 600, рамки 60…86400).</summary>
+    public int CooldownSeconds { get; set; }
+
+    /// <summary>Сколько альтернативных узлов пробовать в failover за один инцидент (дефолт 2, рамки 0…5).</summary>
+    public int FailoverMaxNodes { get; set; }
+
+    /// <summary>Периодические ре-тесты всех серверов включены. <c>null</c> — включены.</summary>
+    public bool? RetestEnabled { get; set; }
+
+    /// <summary>Интервал ре-тестов, минуты (дефолт 360 = 6 ч, рамки 15…10080).</summary>
+    public int RetestIntervalMinutes { get; set; }
+
+    public bool IsEnabled => Enabled ?? true;
+
+    public bool IsRetestEnabled => RetestEnabled ?? true;
+}
+
 public class RoutingBasicItem
 {
     public string DomainStrategy { get; set; }

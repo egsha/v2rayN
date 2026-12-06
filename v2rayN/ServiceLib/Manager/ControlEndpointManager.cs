@@ -28,7 +28,7 @@ public sealed class ControlEndpointManager
     public const string ClashApiDescriptorFileName = "clash-api.json";
 
     /// <summary>Переопределение каталога состояния (тесты, альтернативная установка).</summary>
-    public const string StateDirectoryEnvVar = "V2RAYN_LIBERTY_STATE_DIR";
+    public const string StateDirectoryEnvVar = LibertyState.DirectoryEnvVar;
 
     private const string Tag = "ControlEndpointManager";
     private const int MaxTestWaitSeconds = 1800;
@@ -178,18 +178,19 @@ public sealed class ControlEndpointManager
         var profile = await ConfigDbQuery.GetProfileItem(config.IndexId);
         var routings = await ConfigDbQuery.RoutingItems() ?? [];
         var activeRouting = routings.FirstOrDefault(item => item.IsActive == true);
-        var serviceActive = await CoreServiceController.Instance.IsActiveAsync();
-        var proxyListening = await ProbeLocalPortAsync(GetLocalPort(config, EInboundProtocol.socks), ct);
+        var liveness = await CoreLivenessProbe.CheckAsync(config, ct);
+        var serviceActive = liveness.ServiceActive;
+        var proxyListening = liveness.ProxyListening;
         var clashPort = AppManager.Instance.StatePort2;
-        var clashReachable = await ProbeClashApiAsync(clashPort, ct);
+        var clashReachable = liveness.ClashReachable;
         ECoreType? profileCoreType = profile is null
             ? null
             : AppManager.Instance.GetCoreType(profile, profile.ConfigType);
         var tunEnabled = config.TunModeItem?.EnableTun == true;
-        var appCoreType = AppManager.Instance.RunningCoreType;
+        var appCoreType = liveness.RunningCoreType;
         // Прослушивание SOCKS-порта само по себе ничего не доказывает: на 10808 может сидеть
         // другой клиент (Happ/Hiddify). Поэтому «ядро живо» = служба активна ИЛИ приложение
-        // само запускало ядро, и его порт/Clash API отвечают.
+        // само запускало ядро, и его порт/Clash API отвечают — правило живёт в CoreLivenessProbe.
         var appCoreStarted = (int)appCoreType != 0;
         var coreRunning = serviceActive || (appCoreStarted && (proxyListening || clashReachable));
 
@@ -255,17 +256,19 @@ public sealed class ControlEndpointManager
                 // secret появится в G-13; поле уже в контракте, чтобы клиент не хардкодил схему.
                 ["secret"] = null,
             },
+            // G-02/R6: состояние исполнителя устойчивости и путь журнала инцидентов (для W13).
+            ["watchdog"] = WatchdogManager.Instance.BuildStatus(),
         };
     }
 
     private async Task<JsonObject> BuildHealthAsync(CancellationToken ct)
     {
-        var serviceActive = await CoreServiceController.Instance.IsActiveAsync();
-        var proxyListening = await ProbeLocalPortAsync(GetLocalPort(ConfigTextHandler.Config, EInboundProtocol.socks), ct);
-        var clashReachable = await ProbeClashApiAsync(AppManager.Instance.StatePort2, ct);
-        var appCoreType = AppManager.Instance.RunningCoreType;
-        var appCoreStarted = (int)appCoreType != 0;
-        var coreRunning = serviceActive || (appCoreStarted && (proxyListening || clashReachable));
+        var liveness = await CoreLivenessProbe.CheckAsync(ConfigTextHandler.Config, ct);
+        var serviceActive = liveness.ServiceActive;
+        var proxyListening = liveness.ProxyListening;
+        var clashReachable = liveness.ClashReachable;
+        var appCoreType = liveness.RunningCoreType;
+        var coreRunning = liveness.CoreAlive;
 
         return new JsonObject
         {
@@ -727,45 +730,7 @@ public sealed class ControlEndpointManager
 
     #region helpers
 
-    private static string ResolveStateDirectory()
-    {
-        var explicitDirectory = Environment.GetEnvironmentVariable(StateDirectoryEnvVar);
-        if (!string.IsNullOrWhiteSpace(explicitDirectory))
-        {
-            return Path.GetFullPath(NormalizeHome(explicitDirectory));
-        }
-
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (Utils.IsLinux())
-        {
-            var xdg = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
-            var stateRoot = string.IsNullOrWhiteSpace(xdg) ? Path.Combine(home, ".local", "state") : xdg;
-            return Path.Combine(stateRoot, DataHome.LinuxDirectoryName);
-        }
-
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(local, DataHome.LegacyDirectoryName, "state");
-    }
-
-    private static string NormalizeHome(string path)
-    {
-        if (path == "~")
-        {
-            return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        }
-        if (path.StartsWith("~/", StringComparison.Ordinal))
-        {
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[2..]);
-        }
-        return path;
-    }
-
-    private static int GetLocalPort(Config config, EInboundProtocol protocol)
-    {
-        var localPort = config.Inbound?.FirstOrDefault(item => item.Protocol == nameof(EInboundProtocol.socks))
-            ?.LocalPort ?? 10808;
-        return localPort + (int)protocol;
-    }
+    private static string ResolveStateDirectory() => LibertyState.ResolveDirectory();
 
     private static string? CoreTypeName(ECoreType? coreType) =>
         coreType is null or 0
@@ -774,46 +739,6 @@ public sealed class ControlEndpointManager
 
     private static string ConfigTypeName(EConfigType configType) =>
         System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(configType.ToString());
-
-    private static async Task<bool> ProbeLocalPortAsync(int port, CancellationToken ct)
-    {
-        if (port <= 0)
-        {
-            return false;
-        }
-        try
-        {
-            using var client = new TcpClient();
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromMilliseconds(700));
-            await client.ConnectAsync(IPAddress.Loopback, port, cts.Token);
-            return client.Connected;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static async Task<bool> ProbeClashApiAsync(int port, CancellationToken ct)
-    {
-        if (port <= 0)
-        {
-            return false;
-        }
-        try
-        {
-            using var client = HttpClientHelper.Instance.GetHttpClient(false);
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromMilliseconds(1200));
-            using var response = await client.GetAsync($"{Global.HttpProtocol}{Global.Loopback}:{port}/proxies", cts.Token);
-            return response.IsSuccessStatusCode;
-        }
-        catch
-        {
-            return false;
-        }
-    }
 
     private static string CreateToken()
     {

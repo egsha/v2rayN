@@ -116,6 +116,57 @@ public static class AutoSelectTrigger
 
     /// <summary>Явная команда пользователя «автовыбор сейчас» (снимает ручную фиксацию).</summary>
     public const string Manual = "manual";
+
+    /// <summary>Периодический ре-тест watchdog (R6): расписание, а не обновление подписки.</summary>
+    public const string PeriodicRetest = "periodic-retest";
+}
+
+/// <summary>
+///     Сбор кандидатов автовыбора — один источник для W06 (выбор при старте/после теста) и
+///     для failover watchdog (R6). Сеть не нужна: профили из БД + уже собранные результаты тестов.
+/// </summary>
+/// <param name="Candidates">Все узлы подписки с метриками (пинг/скорость/страна), как их видит W06.</param>
+/// <param name="Profiles">Профили подписки (для сверки «узел ещё существует»).</param>
+/// <param name="KnownIndexIds">Существующие узлы — чтобы отличить живой ручной выбор от исчезнувшего.</param>
+public sealed record BestServerCandidateSet(
+    IReadOnlyList<BestServerCandidate> Candidates,
+    IReadOnlyList<ProfileItem> Profiles,
+    IReadOnlyCollection<string> KnownIndexIds);
+
+/// <summary>Сбор кандидатов для автовыбора и failover: без сети, только БД приложения.</summary>
+public static class BestServerCandidateCollector
+{
+    /// <summary>Прочитать профили подписки и их результаты тестов.</summary>
+    public static async Task<BestServerCandidateSet> CollectAsync(string? subId = null)
+    {
+        var profiles = await ConfigDbQuery.ProfileItems(subId ?? ConfigTextHandler.Config.SubIndexId) ?? [];
+        var metrics = (await ProfileExManager.Instance.GetProfileExs())
+            .GroupBy(t => t.IndexId)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        var candidates = new List<BestServerCandidate>(profiles.Count);
+        foreach (var profile in profiles)
+        {
+            if (profile.IndexId.IsNullOrEmpty()
+                || profile.ConfigType == EConfigType.Custom
+                || profile.ConfigType.IsGroupType())
+            {
+                continue;
+            }
+
+            metrics.TryGetValue(profile.IndexId, out var ex);
+            candidates.Add(new BestServerCandidate(
+                profile.IndexId,
+                profile.Remarks,
+                ex?.Delay ?? 0,
+                ex?.Speed ?? 0m,
+                ex?.SpeedUp ?? 0m,
+                ex?.IpInfo));
+        }
+
+        var knownIds = profiles.Select(t => t.IndexId).Where(t => t.IsNotEmpty()).ToHashSet(StringComparer.Ordinal);
+        return new BestServerCandidateSet(candidates, profiles, knownIds);
+    }
 }
 
 /// <summary>
@@ -136,38 +187,14 @@ public static class BestServerAutoSelectRunner
         try
         {
             var auto = config.AutoSelectItem ??= new AutoSelectItem();
-            var profiles = await ConfigDbQuery.ProfileItems(config.SubIndexId) ?? [];
-            var metrics = (await ProfileExManager.Instance.GetProfileExs())
-                .GroupBy(t => t.IndexId)
-                .ToDictionary(g => g.Key, g => g.First());
+            var collected = await BestServerCandidateCollector.CollectAsync(config.SubIndexId);
 
-            var candidates = new List<BestServerCandidate>(profiles.Count);
-            foreach (var profile in profiles)
-            {
-                if (profile.IndexId.IsNullOrEmpty()
-                    || profile.ConfigType == EConfigType.Custom
-                    || profile.ConfigType.IsGroupType())
-                {
-                    continue;
-                }
-
-                metrics.TryGetValue(profile.IndexId, out var ex);
-                candidates.Add(new BestServerCandidate(
-                    profile.IndexId,
-                    profile.Remarks,
-                    ex?.Delay ?? 0,
-                    ex?.Speed ?? 0m,
-                    ex?.SpeedUp ?? 0m,
-                    ex?.IpInfo));
-            }
-
-            var knownIds = profiles.Select(t => t.IndexId).Where(t => t.IsNotEmpty()).ToHashSet(StringComparer.Ordinal);
             var decision = BestServerAutoSelect.Decide(new AutoSelectRequest(
-                candidates,
+                collected.Candidates,
                 previous,
                 auto.ManualIndexId,
                 auto.IsEnabled,
-                knownIds));
+                collected.KnownIndexIds));
 
             var configChanged = false;
 

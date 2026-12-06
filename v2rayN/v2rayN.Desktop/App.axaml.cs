@@ -39,6 +39,12 @@ public partial class App : Application
             {
                 ControlEndpointManager.Instance.ReloadHandler = mainWindowViewModel.Reload;
                 _ = ControlEndpointManager.Instance.StartAsync();
+
+                // G-02/R6: исполнитель устойчивости — авто-реконнект, failover и периодические
+                // ре-тесты. Живёт в приложении (не внешний cron), действует только после провала
+                // health-check и идёт тем же путём рестарта ядра, что UI и control layer (F-7).
+                WatchdogManager.Instance.ReloadHandler = mainWindowViewModel.Reload;
+                _ = WatchdogManager.Instance.StartAsync();
             }
 
             if (OperatingSystem.IsMacOS())
