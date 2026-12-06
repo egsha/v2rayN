@@ -440,8 +440,12 @@ write_state() {
 }
 plan_or "манифест установки → $STATE_DIR/install-state.json" write_state
 
-# --- 6. Итог ----------------------------------------------------------------
-printf '\n=== установка завершена ===\n'
+# --- 7. Итог ----------------------------------------------------------------
+if ((DRY_RUN)); then
+    printf '\n=== DRY-RUN: план выше, изменений НЕ вносилось ===\n'
+else
+    printf '\n=== установка завершена ===\n'
+fi
 printf '  приложение: %s (версия %s)\n' "$APP_DIR" "$VERSION"
 printf '  ядро:       %s/bin/sing_box/sing-box (%s)\n' "$APP_DIR" "$CORE_VERSION"
 printf '  unit:       %s (НЕ включён: enable/start — W11/W12)\n' "$UNIT_PATH"
