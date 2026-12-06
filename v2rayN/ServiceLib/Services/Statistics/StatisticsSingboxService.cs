@@ -7,7 +7,7 @@ public class StatisticsSingboxService
     private readonly Config _config;
     private CancellationTokenSource? _cts;
     private readonly Func<ServerSpeedItem, Task>? _updateFunc;
-    private string Url => $"ws://{Global.Loopback}:{AppManager.Instance.StatePort2}/traffic";
+    private string Url => $"ws://{ClashApiEndpoint.Host}:{ClashApiEndpoint.Port}/traffic";
     private static readonly string _tag = "StatisticsSingboxService";
 
     public StatisticsSingboxService(Config config, Func<ServerSpeedItem, Task> updateFunc)
@@ -48,6 +48,9 @@ public class StatisticsSingboxService
                     continue;
                 }
                 using var ws = new ClientWebSocket();
+                // G-13: у Clash API есть секрет — без заголовка WebSocket получил бы 401 и статистика
+                // трафика «молча» умерла бы (тот же секрет, что в конфиге ядра и в дескрипторе).
+                ws.Options.SetRequestHeader("Authorization", $"Bearer {ClashApiEndpoint.Secret}");
                 await ws.ConnectAsync(new Uri(Url), token).ConfigureAwait(false);
 
                 var buffer = new byte[1024];

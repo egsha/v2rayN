@@ -205,5 +205,124 @@ request_timeout_s = 1.0
         self.assertNotIn(("POST", "/ctl/v1/restore"), methods, "preflight ничего не меняет")
 
 
+class ClashCliTests(unittest.TestCase):
+    """G-13: `v2rayn-ctl clash` — коды возврата для «нет файла / pid мёртв / секрет неверный»."""
+
+    SECRET = "S" * 43
+    OTHER_SECRET = "T" * 43
+
+    def setUp(self) -> None:
+        self.env = support.TempEnvironment()
+        self._write_ctl_toml()
+
+    def tearDown(self) -> None:
+        self.env.cleanup()
+
+    def _write_ctl_toml(self) -> None:
+        state = self.env.state_dir
+        self.env.write_config_toml(
+            f"""
+[control]
+state_dir = "{state}"
+descriptor = "{state / 'control.json'}"
+token_file = "{state / 'ctl.token'}"
+clash_api_descriptor = "{state / 'clash-api.json'}"
+
+[health]
+url = "http://127.0.0.1:9/probe"
+timeout_s = 0.5
+
+[transport]
+request_timeout_s = 1.0
+"""
+        )
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        env = self.env.env()
+        return subprocess.run(
+            [sys.executable, CLI, "--config", str(self.env.config_path), *args],
+            capture_output=True, text=True, env=env, timeout=40,
+        )
+
+    def test_ok_reports_endpoint_from_descriptor_and_hides_secret(self) -> None:
+        server = support.FakeClashApiServer(secret=self.SECRET)
+        try:
+            self.env.write_clash_descriptor(port=server.port, secret=self.SECRET)
+            result = self._run("clash", "--json")
+        finally:
+            server.close()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        data = payload["data"]
+        self.assertEqual(data["endpoint"]["source"], "descriptor")
+        self.assertEqual(data["endpoint"]["port"], server.port)
+        self.assertTrue(data["auth"], "ok")
+        self.assertTrue(data["endpoint"]["secret_present"])
+        self.assertIn("proxy", data["selectors"])
+        self.assertNotIn(self.SECRET, result.stdout, "секрет не должен попадать в вывод")
+        self.assertNotIn(self.SECRET, result.stderr)
+
+    def test_missing_descriptor_returns_code_9(self) -> None:
+        result = self._run("clash", "--json")
+
+        self.assertEqual(result.returncode, 9, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["error"]["code"], "clash_descriptor_missing")
+        self.assertIn("clash-api.json", payload["error"]["message"])
+
+    def test_stale_pid_returns_code_9_with_stale_code(self) -> None:
+        self.env.write_clash_descriptor(port=10813, secret=self.SECRET, pid=999_999)
+
+        result = self._run("clash", "--json")
+
+        self.assertEqual(result.returncode, 9, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["error"]["code"], "clash_descriptor_stale")
+
+    def test_wrong_secret_returns_code_9_unauthorized(self) -> None:
+        server = support.FakeClashApiServer(secret=self.SECRET)
+        try:
+            self.env.write_clash_descriptor(port=server.port, secret=self.OTHER_SECRET)
+            result = self._run("clash", "--json")
+        finally:
+            server.close()
+
+        self.assertEqual(result.returncode, 9, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["error"]["code"], "clash_unauthorized")
+        self.assertIn("секрет", payload["error"]["message"])
+
+    def test_insecure_descriptor_returns_code_9(self) -> None:
+        self.env.write_clash_descriptor(port=10813, secret=self.SECRET, mode=0o644)
+
+        result = self._run("clash", "--json")
+
+        self.assertEqual(result.returncode, 9, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["error"]["code"], "clash_descriptor_insecure")
+
+    def test_dry_run_clash_does_not_touch_network(self) -> None:
+        result = self._run("clash", "--dry-run", "--json")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["dry_run"])
+        self.assertIn("clash-api.json", payload["plan"])
+
+    def test_human_output_does_not_print_secret(self) -> None:
+        server = support.FakeClashApiServer(secret=self.SECRET)
+        try:
+            self.env.write_clash_descriptor(port=server.port, secret=self.SECRET)
+            result = self._run("clash")
+        finally:
+            server.close()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Clash API", result.stdout)
+        self.assertIn("секрет: есть", result.stdout)
+        self.assertNotIn(self.SECRET, result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -305,30 +305,61 @@ class ClashApiError(Exception):
     """Clash API недоступен/ответил ошибкой; hot-switch невозможен (не фатально)."""
 
 
+class ClashApiUnreachable(ClashApiError):
+    """Транспорт не дотянулся до Clash API: ядро не слушает порт или порт сменился."""
+
+
+class ClashApiUnauthorized(ClashApiError):
+    """Clash API отверг секрет (401/403) — дескриптор устарел или ядро со старым конфигом."""
+
+
+class ClashApiHttpError(ClashApiError):
+    """Clash API ответил не-2xx (кроме 401/403); тело ответа сохранено в ``payload``."""
+
+    def __init__(self, message: str, status: int, payload: Any) -> None:
+        super().__init__(message)
+        self.status = status
+        self.payload = payload
+
+
 class ClashApiClient:
     """Мини-клиент Clash API (``/proxies``) для условного hot-switch.
 
-    Адрес передаётся снаружи (status/дескриптор) — в коде нет ни порта, ни секрета.
+    Адрес и секрет либо заданы явно (тесты), либо берутся из :class:`v2rayn_ctl.clash_api.ClashApiLocator`
+    при **каждом** запросе: ядро перезапустилось → дескриптор перечитан → новый порт/секрет подхвачены.
+    На транспортной ошибке клиент один раз перечитывает дескриптор и повторяет запрос (G-13).
     """
 
-    def __init__(self, base_url: str, secret: str | None = None,
-                 opener: Callable[..., Any] | None = None, timeout: float = 2.0) -> None:
-        self._base_url = base_url.rstrip("/")
-        self._secret = secret
+    def __init__(self, base_url: str | None = None, secret: str | None = None,
+                 opener: Callable[..., Any] | None = None, timeout: float = 2.0,
+                 *, locator: Any = None) -> None:
+        self._fixed_base_url = base_url.rstrip("/") if base_url else None
+        self._fixed_secret = secret
+        self._locator = locator
         self._opener = opener or urllib.request.urlopen
         self._timeout = timeout
 
+    def endpoint(self) -> tuple[str, str | None]:
+        """Текущий адрес и секрет (из дескриптора при каждом обращении, если задан locator)."""
+        if self._locator is not None:
+            resolved = self._locator.resolve()
+            return resolved.base_url, resolved.secret
+        if self._fixed_base_url is None:
+            raise ClashApiError("Clash API: адрес не задан (нет ни base_url, ни locator)")
+        return self._fixed_base_url, self._fixed_secret
+
     def _request(self, method: str, path: str,
-                 body: Mapping[str, Any] | None = None) -> tuple[int, Any]:
+                 body: Mapping[str, Any] | None = None, *, retry: bool = True) -> tuple[int, Any]:
+        base_url, secret = self.endpoint()
         headers = {"Accept": "application/json"}
-        if self._secret:
-            headers["Authorization"] = f"Bearer {self._secret}"
+        if secret:
+            headers["Authorization"] = f"Bearer {secret}"
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(
-            f"{self._base_url}{path}", data=data, headers=headers, method=method
+            f"{base_url}{path}", data=data, headers=headers, method=method
         )
         try:
             with self._opener(request, timeout=self._timeout) as response:
@@ -340,14 +371,30 @@ class ClashApiClient:
                 parsed = json.loads(payload) if payload else {}
             except (OSError, json.JSONDecodeError):
                 parsed = {}
+            finally:
+                exc.close()
+            if exc.code in (401, 403):
+                raise ClashApiUnauthorized(
+                    f"Clash API {base_url} отверг секрет (HTTP {exc.code}). "
+                    "Дескриптор clash-api.json устарел или ядро работает со старым конфигом: "
+                    "перезапустите ядро через приложение (v2rayn-ctl select <id> / UI), "
+                    "тогда конфиг получит текущий секрет."
+                ) from exc
             return exc.code, parsed
         except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as exc:
-            raise ClashApiError(f"Clash API {self._base_url} недоступен: {exc}") from exc
+            if retry and self._locator is not None:
+                # Ядро перезапустилось на другой порт: перечитываем дескриптор и пробуем ещё раз.
+                self._locator.invalidate()
+                return self._request(method, path, body, retry=False)
+            raise ClashApiUnreachable(
+                f"Clash API {base_url} недоступен: {exc}. Проверьте, что ядро запущено "
+                "и дескриптор clash-api.json актуален."
+            ) from exc
 
     def proxies(self) -> dict[str, dict[str, Any]]:
         status, payload = self._request("GET", "/proxies")
         if status != 200 or not isinstance(payload, dict):
-            raise ClashApiError(f"GET /proxies -> HTTP {status}")
+            raise ClashApiHttpError(f"GET /proxies -> HTTP {status}", status, payload)
         proxies = payload.get("proxies")
         if not isinstance(proxies, dict):
             return {}
@@ -356,11 +403,15 @@ class ClashApiClient:
     def proxy(self, name: str) -> dict[str, Any]:
         status, payload = self._request("GET", f"/proxies/{urllib.parse.quote(name, safe='')}")
         if status != 200 or not isinstance(payload, dict):
-            raise ClashApiError(f"GET /proxies/{name} -> HTTP {status}")
+            raise ClashApiHttpError(f"GET /proxies/{name} -> HTTP {status}", status, payload)
         return payload
 
     def select(self, group: str, name: str) -> tuple[int, Any]:
-        """``PUT /proxies/{group}``; возвращает HTTP-код и тело — успех решает вызывающий."""
+        """``PUT /proxies/{group}``; возвращает HTTP-код и тело — успех решает вызывающий.
+
+        401/403 не возвращается кодом, а поднимает :class:`ClashApiUnauthorized`: «тихий 401» в
+        hot-switch выглядел бы как «селектор не переключился» и приводил бы к лишнему рестарту.
+        """
         return self._request(
             "PUT",
             f"/proxies/{urllib.parse.quote(group, safe='')}",

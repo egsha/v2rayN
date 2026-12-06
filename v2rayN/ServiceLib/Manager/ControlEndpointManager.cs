@@ -25,7 +25,12 @@ public sealed class ControlEndpointManager
 {
     public const string DescriptorFileName = "control.json";
     public const string TokenFileName = "ctl.token";
-    public const string ClashApiDescriptorFileName = "clash-api.json";
+
+    /// <summary>
+    ///     Дескриптор Clash API (<c>clash-api.json</c>) пишет <see cref="ClashApiEndpoint" /> — он владеет
+    ///     адресом и секретом; здесь константа остаётся ссылкой для совместимости.
+    /// </summary>
+    public const string ClashApiDescriptorFileName = ClashApiEndpoint.DescriptorFileName;
 
     /// <summary>Переопределение каталога состояния (тесты, альтернативная установка).</summary>
     public const string StateDirectoryEnvVar = LibertyState.DirectoryEnvVar;
@@ -45,7 +50,6 @@ public sealed class ControlEndpointManager
     private string _stateDirectory = string.Empty;
     private string _tokenPath = string.Empty;
     private string _descriptorPath = string.Empty;
-    private string _clashApiPath = string.Empty;
 
     public static ControlEndpointManager Instance => _instance.Value;
 
@@ -85,7 +89,6 @@ public sealed class ControlEndpointManager
 
             _tokenPath = Path.Combine(_stateDirectory, TokenFileName);
             _descriptorPath = Path.Combine(_stateDirectory, DescriptorFileName);
-            _clashApiPath = Path.Combine(_stateDirectory, ClashApiDescriptorFileName);
 
             var token = CreateToken();
             await WriteFileAtomicAsync(_tokenPath, token + "\n", UnixFileMode.UserRead | UnixFileMode.UserWrite);
@@ -95,7 +98,10 @@ public sealed class ControlEndpointManager
             _startedAt = DateTimeOffset.UtcNow;
 
             await WriteDescriptorAsync();
-            await WriteClashApiDescriptorAsync();
+
+            // G-13: дескриптор Clash API (адрес + секрет) публикует владелец ядра. Пишем его сразу при
+            // старте control layer, чтобы CLI/MCP не ждали первого status/перезапуска ядра.
+            ClashApiEndpoint.Refresh();
 
             _exitSubscription = AppEvents.AppExitRequested.AsObservable().Subscribe(_ => StopInternal(false));
             Logging.SaveLog($"{Tag}: control endpoint on {Global.Loopback}:{server.Port}, state {_stateDirectory}");
@@ -136,7 +142,9 @@ public sealed class ControlEndpointManager
         _exitSubscription = null;
 
         TryDeleteFile(_descriptorPath);
-        TryDeleteFile(_clashApiPath);
+        // G-13: clash-api.json НЕ удаляется при выходе. Секрет — часть конфигурации ядра, а не
+        // одноразовый токен: при следующем старте приложение прочитает его и не сломает уже
+        // запущенное ядро (singleton-служба) «тихим 401». Ротация — удалить файл вручную.
         TryDeleteFile(_tokenPath);
     }
 
@@ -181,7 +189,11 @@ public sealed class ControlEndpointManager
         var liveness = await CoreLivenessProbe.CheckAsync(config, ct);
         var serviceActive = liveness.ServiceActive;
         var proxyListening = liveness.ProxyListening;
-        var clashPort = AppManager.Instance.StatePort2;
+        // G-13: адрес Clash API — из единственного источника истины (AppManager.StatePort2), и он же
+        // публикуется в clash-api.json. Refresh() держит дескриптор актуальным: порт меняется после
+        // AppManager.Reset() (TUN +1, смена localPort), а CLI читает файл, а не код.
+        ClashApiEndpoint.Refresh();
+        var clashPort = ClashApiEndpoint.Port;
         var clashReachable = liveness.ClashReachable;
         ECoreType? profileCoreType = profile is null
             ? null
@@ -249,12 +261,15 @@ public sealed class ControlEndpointManager
                 .ToArray()),
             ["clash_api"] = new JsonObject
             {
-                ["host"] = Global.Loopback,
+                ["host"] = ClashApiEndpoint.Host,
                 ["port"] = clashPort,
                 ["available"] = profileCoreType is ECoreType.sing_box or ECoreType.mihomo,
                 ["reachable"] = clashReachable,
-                // secret появится в G-13; поле уже в контракте, чтобы клиент не хардкодил схему.
-                ["secret"] = null,
+                // Секрет наружу не отдаётся: он лежит только в clash-api.json (0600), чтобы
+                // `v2rayn-ctl status --json` и логи не превращались в канал утечки.
+                ["secret_present"] = ClashApiEndpoint.SecretPresent,
+                ["auth"] = AuthName(liveness.ClashApiAuth),
+                ["descriptor"] = ClashApiEndpoint.DescriptorPath,
             },
             // G-02/R6: состояние исполнителя устойчивости и путь журнала инцидентов (для W13).
             ["watchdog"] = WatchdogManager.Instance.BuildStatus(),
@@ -277,6 +292,7 @@ public sealed class ControlEndpointManager
             ["service_active"] = serviceActive,
             ["proxy_listening"] = proxyListening,
             ["clash_api_reachable"] = clashReachable,
+            ["clash_api_auth"] = AuthName(liveness.ClashApiAuth),
             ["app_core_type"] = CoreTypeName(appCoreType),
             ["checked_at"] = DateTimeOffset.UtcNow.ToString("O"),
         };
@@ -740,6 +756,15 @@ public sealed class ControlEndpointManager
     private static string ConfigTypeName(EConfigType configType) =>
         System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(configType.ToString());
 
+    /// <summary>Вердикт по секрету Clash API в нижнем регистре (<c>ok</c>/<c>unauthorized</c>/…).</summary>
+    internal static string AuthName(EClashApiAuth auth) => auth switch
+    {
+        EClashApiAuth.Ok => "ok",
+        EClashApiAuth.Unauthorized => "unauthorized",
+        EClashApiAuth.Unreachable => "unreachable",
+        _ => "unknown",
+    };
+
     private static string CreateToken()
     {
         var bytes = RandomNumberGenerator.GetBytes(32);
@@ -812,24 +837,6 @@ public sealed class ControlEndpointManager
             ["started_at"] = _startedAt.ToString("O"),
         };
         await WriteFileAtomicAsync(_descriptorPath, descriptor.ToJsonString(), UnixFileMode.UserRead | UnixFileMode.UserWrite);
-    }
-
-    private async Task WriteClashApiDescriptorAsync()
-    {
-        // G-13: порт Clash API — не константа, а значение AppManager.StatePort2 (учитывает TUN +1).
-        // Дескриптор — точка подстановки: клиент читает адрес из файла, а не из кода.
-        // secret появится в G-13 (генерация при старте ядра + запись в конфиг sing-box).
-        var descriptor = new JsonObject
-        {
-            ["host"] = Global.Loopback,
-            ["port"] = AppManager.Instance.StatePort2,
-            ["secret"] = null,
-            ["pid"] = Environment.ProcessId,
-            ["started_at"] = _startedAt.ToString("O"),
-            ["source"] = "AppManager.StatePort2",
-            ["updated_at"] = DateTimeOffset.UtcNow.ToString("O"),
-        };
-        await WriteFileAtomicAsync(_clashApiPath, descriptor.ToJsonString(), UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
     #endregion helpers

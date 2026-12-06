@@ -82,3 +82,50 @@ class RollbackFailed(CtlError):
 
     exit_code = 7
     code = "rollback_failed"
+
+
+class ClashApiUnavailable(CtlError):
+    """Clash API ядра недоступен: нет дескриптора/секрета, дескриптор устарел или API не отвечает.
+
+    Это не «приложение не запущено» (код 5) и не отказ preflight (код 4): адрес и секрет Clash API —
+    отдельный канал (G-13), у него свои причины отказа. Точная причина — в ``error.code``.
+    """
+
+    exit_code = 9
+    code = "clash_api_unavailable"
+
+
+class ClashDescriptorMissing(ClashApiUnavailable):
+    """Дескриптор ``clash-api.json`` отсутствует и адрес не удалось взять из status."""
+
+    code = "clash_descriptor_missing"
+
+
+class ClashDescriptorStale(ClashApiUnavailable):
+    """Дескриптор устарел: pid из файла уже не существует (приложение перезапускалось/упало)."""
+
+    code = "clash_descriptor_stale"
+
+
+class ClashDescriptorInvalid(ClashApiUnavailable):
+    """Дескриптор повреждён или содержит некорректные значения."""
+
+    code = "clash_descriptor_invalid"
+
+
+class ClashDescriptorInsecure(ClashApiUnavailable):
+    """Дескриптор небезопасен: читается группой/другими или указывает не на loopback."""
+
+    code = "clash_descriptor_insecure"
+
+
+class ClashSecretMissing(ClashApiUnavailable):
+    """В дескрипторе нет корректного секрета, а ядро без секрета не обслуживает hot-switch."""
+
+    code = "clash_secret_missing"
+
+
+class ClashUnauthorized(ClashApiUnavailable):
+    """Clash API отверг секрет (HTTP 401/403): дескриптор устарел или ядро со старым конфигом."""
+
+    code = "clash_unauthorized"

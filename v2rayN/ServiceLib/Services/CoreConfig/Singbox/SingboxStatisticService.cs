@@ -10,6 +10,9 @@ public partial class CoreConfigSingboxService
             _coreConfig.experimental.clash_api = new Clash_Api4Sbox()
             {
                 external_controller = $"{Global.Loopback}:{AppManager.Instance.StatePort2}",
+                // G-13: секрет обязателен — иначе любой локальный процесс (T3) читает соединения
+                // и переключает узлы через loopback API. Тот же секрет приложение присылает само.
+                secret = ClashApiEndpoint.Secret,
             };
         }
 

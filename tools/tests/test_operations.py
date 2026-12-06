@@ -223,6 +223,57 @@ class OperationTests(unittest.TestCase):
         self.assertTrue(caught.exception.details["rollback"]["restored"])
         self.assertEqual(transport.select_args, [])
 
+    # --- дескриптор Clash API (G-13) ------------------------------------
+
+    def test_hot_switch_takes_address_and_secret_from_descriptor(self) -> None:
+        """Реальный клиент: адрес/секрет — из clash-api.json, а не из status (там другой порт)."""
+        env = support.TempEnvironment()
+        server = support.FakeClashApiServer(
+            secret="S" * 43,
+            proxies={"proxy": {"type": "Selector", "all": ["Node A", "Node B"], "now": "Node A"}},
+        )
+        try:
+            config = env.make_config()
+            # status врёт про порт: клиент обязан взять актуальный адрес из дескриптора.
+            env.write_clash_descriptor(port=server.port, secret="S" * 43)
+            transport = support.FakeTransport(status=self._hot_status(), servers=self._hot_servers())
+            probe = support.FakeProbe([True, True])
+            operations = Operations(transport, HealthChecker(transport, probe), config)
+
+            outcome = operations.select("profile-b")
+
+            self.assertEqual(outcome.applied, "hot-switched")
+            self.assertEqual(transport.select_args, [], "рестарт не нужен: hot-switch подтверждён")
+            self.assertEqual(server.requests[0]["authorization"], "Bearer " + "S" * 43)
+        finally:
+            server.close()
+            env.cleanup()
+
+    def test_wrong_secret_falls_back_to_restart_and_names_the_reason(self) -> None:
+        env = support.TempEnvironment()
+        server = support.FakeClashApiServer(
+            secret="S" * 43,
+            proxies={"proxy": {"type": "Selector", "all": ["Node A", "Node B"], "now": "Node A"}},
+        )
+        try:
+            config = env.make_config()
+            env.write_clash_descriptor(port=server.port, secret="T" * 43)  # устаревший секрет
+            transport = support.FakeTransport(status=self._hot_status(), servers=self._hot_servers())
+            probe = support.FakeProbe([True, True])
+            operations = Operations(transport, HealthChecker(transport, probe), config)
+
+            outcome = operations.select("profile-b")
+
+            # Hot-switch невозможен, но select обязан довести дело до конца рестартом —
+            # и назвать причину, а не тихо проглотить 401.
+            self.assertEqual(outcome.applied, "restarted")
+            self.assertEqual(transport.select_args, ["profile-b"])
+            self.assertTrue(outcome.data["hot_switch"]["reason"].startswith("clash_unauthorized"))
+            self.assertIn("секрет", outcome.message or "")
+        finally:
+            server.close()
+            env.cleanup()
+
     # --- test / health --------------------------------------------------
 
     def test_test_operation_passes_arguments(self) -> None:

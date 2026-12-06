@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping
@@ -95,6 +96,38 @@ class TempEnvironment:
     def write_token(self, token: str = "test-token-0123456789abcdef", mode: int = 0o600) -> Path:
         path = self.state_dir / "ctl.token"
         path.write_text(token + "\n", encoding="utf-8")
+        os.chmod(path, mode)
+        return path
+
+    def write_clash_descriptor(
+        self,
+        *,
+        port: int = 10813,
+        secret: str | None = "test-secret-0123456789abcdef0123456789abcdef",
+        pid: int | None = None,
+        host: str = "127.0.0.1",
+        mode: int = 0o600,
+        started_at: str = "2026-12-07T00:00:00+03:00",
+        schema: str | None = "v2rayn-liberty/clash-api/1",
+        raw: str | None = None,
+    ) -> Path:
+        """Дескриптор Clash API так, как его пишет приложение (G-13)."""
+        path = self.state_dir / "clash-api.json"
+        if raw is not None:
+            path.write_text(raw, encoding="utf-8")
+            os.chmod(path, mode)
+            return path
+        payload = {
+            "host": host,
+            "port": port,
+            "secret": secret,
+            "pid": os.getpid() if pid is None else pid,
+            "started_at": started_at,
+            "source": "AppManager.StatePort2",
+        }
+        if schema is not None:
+            payload["schema"] = schema
+        path.write_text(json.dumps(payload), encoding="utf-8")
         os.chmod(path, mode)
         return path
 
@@ -363,3 +396,103 @@ def default_ok_routes() -> dict[tuple[str, str], tuple[int, dict[str, Any]]]:
         }}),
         ("POST", "/ctl/v1/restore"): (200, {"ok": True, "data": {"restored": True, "changed": True}}),
     }
+
+
+# --- fake Clash API (ядро) -------------------------------------------------
+
+
+class _FakeClashHandler(BaseHTTPRequestHandler):
+    """Отвечает как Clash API ядра: 200 только при ``Authorization: Bearer <secret>``."""
+
+    secret: str | None = None
+    proxies: dict[str, Any] = {}
+    seen_requests: list[dict[str, Any]] = []
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - подпись stdlib
+        return
+
+    def _handle(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        path = self.path.split("?", 1)[0]
+        type(self).seen_requests.append({
+            "method": self.command,
+            "path": path,
+            "authorization": self.headers.get("Authorization"),
+            "body": body,
+        })
+        if self.secret and self.headers.get("Authorization") != f"Bearer {self.secret}":
+            self._send(401, {"message": "unauthorized"})
+            return
+        if self.command == "GET" and path == "/proxies":
+            self._send(200, {"proxies": type(self).proxies})
+            return
+        if self.command == "GET" and path.startswith("/proxies/"):
+            name = urllib.parse.unquote(path[len("/proxies/"):])
+            item = type(self).proxies.get(name)
+            if item is None:
+                self._send(404, {"message": "not found"})
+            else:
+                self._send(200, item)
+            return
+        if self.command == "PUT" and path.startswith("/proxies/"):
+            group = urllib.parse.unquote(path[len("/proxies/"):])
+            try:
+                wanted = json.loads(body or b"{}").get("name")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                wanted = None
+            item = type(self).proxies.get(group)
+            if item is None or not wanted:
+                self._send(404, {"message": "not found"})
+            elif wanted not in (item.get("all") or []):
+                self._send(400, {"message": "not a member"})
+            else:
+                item["now"] = wanted
+                self._send(204, {})
+            return
+        self._send(404, {"message": "not found"})
+
+    def _send(self, status: int, payload: dict[str, Any]) -> None:
+        data = json.dumps(payload).encode("utf-8") if payload else b""
+        self.send_response(status)
+        if data:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    do_GET = _handle
+    do_PUT = _handle
+    do_DELETE = _handle
+
+
+class FakeClashApiServer:
+    """Loopback HTTP-сервер, повторяющий контракт Clash API (секрет + /proxies)."""
+
+    def __init__(self, *, secret: str | None = None,
+                 proxies: Mapping[str, Any] | None = None) -> None:
+        handler = type("_Handler", (_FakeClashHandler,), {
+            "secret": secret,
+            "proxies": dict(proxies or {
+                "proxy": {"type": "Selector", "now": "Узел A", "all": ["Узел A", "Узел B"]},
+            }),
+            "seen_requests": [],
+        })
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self._handler = handler
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def port(self) -> int:
+        return int(self._httpd.server_address[1])
+
+    @property
+    def requests(self) -> list[dict[str, Any]]:
+        return self._handler.seen_requests
+
+    def close(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=2)

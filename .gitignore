@@ -409,3 +409,9 @@ FodyWeavers.xsd
 .env
 private/
 
+# G-13: состояние control layer пишется в ~/.local/state/v2rayN-Liberty (вне репозитория),
+# здесь — защитная страховка на случай V2RAYN_LIBERTY_STATE_DIR внутри дерева.
+clash-api.json
+control.json
+ctl.token
+

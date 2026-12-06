@@ -12,6 +12,10 @@
 6    применение не удалось (снапшот откатан либо откат не требовался)
 7    откат не подтверждён — нужно ручное вмешательство
 8    ``health`` показал отсутствие связи/ядра (ничего не менялось)
+9    Clash API недоступен: нет/устарел дескриптор, нет секрета, API не отвечает или отвергло
+     секрет (``error.code`` = ``clash_descriptor_missing`` | ``clash_descriptor_stale`` |
+     ``clash_descriptor_insecure`` | ``clash_descriptor_invalid`` | ``clash_secret_missing`` |
+     ``clash_unauthorized`` | ``clash_unreachable``)
 ===  ==========================================================
 """
 
@@ -38,13 +42,15 @@ EPILOG = """\
 примеры:
   v2rayn-ctl status                     # состояние ядра/профиля/routing (JSON: --json)
   v2rayn-ctl health                     # ядро живо и есть ли связь наружу
+  v2rayn-ctl clash                      # адрес/секрет Clash API из дескриптора + проба
   v2rayn-ctl select <profile-id>        # hot-switch, иначе рестарт ядра + откат при провале
   v2rayn-ctl routing "Liberty Auto"     # смена routing по имени или id
   v2rayn-ctl test --kind ping           # пинг всех узлов текущей группы
   v2rayn-ctl status --dry-run           # что будет сделано, без сети и без изменений
 
 коды возврата: 0 ok, 1 config/internal, 2 usage, 3 health→rollback, 4 preflight,
-5 app not running, 6 apply failed, 7 rollback failed, 8 unhealthy (health).
+5 app not running, 6 apply failed, 7 rollback failed, 8 unhealthy (health),
+9 clash api unavailable (descriptor/secret/401).
 """
 
 
@@ -103,6 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_command("health", "проверить ядро и связь наружу (без изменений)")
 
+    add_command("clash", "диагностика Clash API: адрес/секрет из дескриптора + проба (без изменений)")
+
     add_command("version", "версия CLI")
 
     return parser
@@ -138,6 +146,7 @@ def _dry_run_payload(args: argparse.Namespace, config: CtlConfig) -> dict[str, A
         "select": "snapshot → POST /ctl/v1/select → health-check → при провале POST /ctl/v1/restore",
         "routing": "snapshot → POST /ctl/v1/routing → health-check → при провале POST /ctl/v1/restore",
         "health": "GET /ctl/v1/health + один внешний запрос health.url",
+        "clash": "чтение clash-api.json (адрес+секрет) + GET Clash API /proxies; ничего не меняется",
         "version": "вывод версии",
     }
     payload: dict[str, Any] = {
@@ -183,8 +192,24 @@ def _format_status(data: dict[str, Any]) -> str:
         f"TUN: {'вкл' if tun.get('enabled') else 'выкл'}"
         + (f", канал заблокирован: {tun.get('blocked_reason')}" if tun.get("blocked_reason") else ""),
         f"Clash API: {'доступен' if clash.get('reachable') else 'недоступен'} "
-        f"({clash.get('host')}:{clash.get('port')})",
+        f"({clash.get('host')}:{clash.get('port')}), auth={clash.get('auth') or '?'}, "
+        f"secret={'есть' if clash.get('secret_present') else 'нет'}",
     ]
+    return "\n".join(lines)
+
+
+def _format_clash(data: dict[str, Any]) -> str:
+    endpoint = data.get("endpoint") or {}
+    lines = [
+        f"Clash API: {endpoint.get('base_url')} "
+        f"({'доступен' if data.get('reachable') else 'недоступен'}, auth={data.get('auth')})",
+        f"  адрес из: {endpoint.get('source')} ({endpoint.get('descriptor') or '—'})",
+        f"  секрет: {'есть' if endpoint.get('secret_present') else 'НЕТ'}, "
+        f"pid владельца: {endpoint.get('pid') or '—'}, started_at: {endpoint.get('started_at') or '—'}",
+        f"  прокси: {data.get('proxies')}, selector-групп: {len(data.get('selectors') or {})}",
+    ]
+    for name, info in (data.get("selectors") or {}).items():
+        lines.append(f"    {name}: now={info.get('now')} (узлов {info.get('members')})")
     return "\n".join(lines)
 
 
@@ -329,6 +354,12 @@ def _run(args: argparse.Namespace, json_mode: bool) -> int:
                 }
             _emit(payload, json_mode, _format_health(report.as_dict()))
             return 0 if report.ok else 8
+
+        if command == "clash":
+            data = operations.clash_status()
+            payload = {"ok": True, "operation": "clash", "data": data}
+            _emit(payload, json_mode, _format_clash(data))
+            return 0
 
         if command == "select":
             outcome = operations.select(args.profile_id)

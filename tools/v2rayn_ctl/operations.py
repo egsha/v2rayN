@@ -24,16 +24,25 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from .clash_api import ClashApiEndpoint, ClashApiLocator
 from .config import CtlConfig
 from .errors import (
     ApplyFailed,
+    ClashApiUnavailable,
+    ClashUnauthorized,
     CtlError,
     HealthRolledBack,
     PreflightBlocked,
     RollbackFailed,
 )
 from .health import HealthChecker, HealthReport
-from .transport import ClashApiClient, ClashApiError, ControlTransport
+from .transport import (
+    ClashApiClient,
+    ClashApiError,
+    ClashApiUnauthorized,
+    ClashApiUnreachable,
+    ControlTransport,
+)
 
 
 def _timestamp() -> str:
@@ -121,13 +130,18 @@ class Operations:
         config: CtlConfig,
         *,
         store: SnapshotStore | None = None,
-        clash_factory: Callable[[Mapping[str, Any]], ClashApiClient] | None = None,
+        clash_factory: Callable[[ClashApiEndpoint], ClashApiClient] | None = None,
+        clash_locator: ClashApiLocator | None = None,
     ) -> None:
         self._transport = transport
         self._checker = checker
         self._config = config
         self._store = store or SnapshotStore(config.state_dir / "snapshots", config.snapshot_keep)
         self._clash_factory = clash_factory or self._default_clash_client
+        # G-13: адрес/секрет Clash API — из дескриптора (status лишь запасной источник адреса).
+        self._clash_locator = clash_locator or ClashApiLocator(
+            config, status_reader=transport.status
+        )
 
     # --- чтение ---------------------------------------------------------
 
@@ -144,6 +158,36 @@ class Operations:
 
     def health(self) -> HealthReport:
         return self._checker.check(require_core=True)
+
+    def clash_status(self) -> dict[str, Any]:
+        """Диагностика канала Clash API: адрес/секрет из дескриптора + реальная проба ``/proxies``.
+
+        Ничего не меняет. Ошибки типизированы: нет дескриптора, pid мёртв, файл не 0600, нет секрета,
+        API не отвечает или отвергло секрет (``clash_unauthorized``).
+        """
+        endpoint = self._clash_locator.resolve()
+        client = self._clash_factory(endpoint)
+        try:
+            proxies = client.proxies()
+        except ClashApiUnauthorized as exc:
+            raise ClashUnauthorized(str(exc)) from exc
+        except ClashApiUnreachable as exc:
+            raise ClashApiUnavailable(str(exc), code="clash_unreachable") from exc
+        except ClashApiError as exc:
+            raise ClashApiUnavailable(str(exc), code="clash_api_error") from exc
+
+        selectors = {
+            name: {"now": info.get("now"), "members": len(info.get("all") or [])}
+            for name, info in proxies.items()
+            if str(info.get("type") or "") == "Selector"
+        }
+        return {
+            "endpoint": endpoint.public_dict(),
+            "reachable": True,
+            "auth": "ok",
+            "proxies": len(proxies),
+            "selectors": selectors,
+        }
 
     # --- мутации --------------------------------------------------------
 
@@ -165,16 +209,25 @@ class Operations:
                 message="профиль уже выбран — изменения не нужны",
             )
 
-        hot = self._hot_switch_target(profile_id, status)
+        hot, reason = self._hot_switch_target(profile_id, status)
         if hot is not None:
             return self._select_hot(profile_id, hot)
 
-        return self._apply_restart(
+        outcome = self._apply_restart(
             operation="select",
             apply=lambda snapshot: self._transport.select(profile_id),
             rollback=lambda snapshot, applied: self._rollback_config(snapshot),
             extra={"profile_id": profile_id},
         )
+        # Почему не hot-switch — видно в результате, а не только в логах (F-1/G-13).
+        outcome.data["hot_switch"] = {"attempted": False, "reason": reason}
+        if reason is not None and reason.startswith("clash_unauthorized"):
+            outcome.message = (
+                "hot-switch недоступен: Clash API отверг секрет из дескриптора — выполнен рестарт "
+                "ядра, новый конфиг получит текущий секрет (после этого v2rayn-ctl clash должен "
+                "показать auth=ok)"
+            )
+        return outcome
 
     def routing(self, profile: str) -> OperationOutcome:
         """Сменить активный routing (по id или имени) — через тот же Reload, что и UI."""
@@ -286,28 +339,39 @@ class Operations:
 
     # --- hot-switch (условный) ------------------------------------------
 
-    def _default_clash_client(self, info: Mapping[str, Any]) -> ClashApiClient:
-        host = str(info.get("host") or "127.0.0.1")
-        port = int(info.get("port") or 0)
-        secret = info.get("secret") or None
-        return ClashApiClient(f"http://{host}:{port}", secret=str(secret) if secret else None)
+    def _default_clash_client(self, endpoint: Any) -> ClashApiClient:
+        """Клиент к Clash API по разрешённому адресу/секрету.
+
+        Для адреса из дескриптора клиент получает locator: он перечитывает файл перед каждым
+        запросом и один раз повторяет запрос после транспортной ошибки (рестарт ядра → новый порт).
+        """
+        if getattr(endpoint, "source", None) == "descriptor":
+            return ClashApiClient(locator=self._clash_locator, timeout=self._config.request_timeout_s)
+        return ClashApiClient(endpoint.base_url, endpoint.secret, timeout=self._config.request_timeout_s)
 
     def _hot_switch_target(self, profile_id: str,
-                           status: Mapping[str, Any]) -> dict[str, Any] | None:
+                           status: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        """Найти selector-группу с узлом; вернуть цель и причину, если hot-switch невозможен."""
         clash = status.get("clash_api") or {}
-        if clash.get("available") is not True or clash.get("reachable") is not True:
-            return None
+        if clash.get("available") is not True:
+            return None, "clash_api_unavailable_for_core"
+        if clash.get("reachable") is not True:
+            return None, f"clash_api_not_reachable:{clash.get('auth') or 'unknown'}"
 
         remarks = self._profile_remarks(profile_id)
         candidates = [name for name in (remarks, profile_id) if name]
         if not candidates:
-            return None
+            return None, "profile_without_name"
 
         try:
-            client = self._clash_factory(clash)
+            endpoint = self._clash_locator.resolve(status_hint={"clash_api": dict(clash)})
+            client = self._clash_factory(endpoint)
             proxies = client.proxies()
-        except (ClashApiError, CtlError, ValueError):
-            return None
+        except ClashApiUnauthorized as exc:
+            # Секрет не принят — это не «нет селектора»: причину надо назвать явно (G-13).
+            return None, f"clash_unauthorized: {exc}"
+        except (ClashApiUnreachable, ClashApiError, ClashApiUnavailable, ValueError) as exc:
+            return None, f"clash_api_error: {exc}"
 
         for group, info in proxies.items():
             if str(info.get("type") or "") != "Selector":
@@ -322,8 +386,8 @@ class Operations:
                         "group": group,
                         "name": name,
                         "now": info.get("now"),
-                    }
-        return None
+                    }, None
+        return None, "no_selector_group_with_profile"
 
     def _profile_remarks(self, profile_id: str) -> str | None:
         try:
@@ -347,7 +411,47 @@ class Operations:
         snapshot_path = self._store.save("select-hot", snapshot)
         baseline = self._checker.check(require_core=False)
 
-        status_code, body = client.select(group, name)
+        try:
+            status_code, body = client.select(group, name)
+        except ClashApiUnauthorized as exc:
+            # Секрет отвергли между probe и PUT (ядро перезапустилось со старым конфигом) —
+            # не «тихий 401», а честный fallback: рестарт перепишет конфиг с текущим секретом.
+            fallback = self._apply_restart(
+                operation="select",
+                apply=lambda snap: self._transport.select(profile_id),
+                rollback=lambda snap, applied: self._rollback_config(snap),
+                extra={"profile_id": profile_id},
+                baseline=baseline,
+            )
+            fallback.data["hot_switch"] = {
+                "attempted": True,
+                "ok": False,
+                "group": group,
+                "target": name,
+                "reason": f"clash_unauthorized: {exc}",
+                "fallback": "restart",
+            }
+            fallback.message = (
+                "hot-switch отклонён Clash API (секрет не принят) — выполнен рестарт ядра"
+            )
+            return fallback
+        except ClashApiUnreachable as exc:
+            fallback = self._apply_restart(
+                operation="select",
+                apply=lambda snap: self._transport.select(profile_id),
+                rollback=lambda snap, applied: self._rollback_config(snap),
+                extra={"profile_id": profile_id},
+                baseline=baseline,
+            )
+            fallback.data["hot_switch"] = {
+                "attempted": True,
+                "ok": False,
+                "reason": f"clash_unreachable: {exc}",
+                "fallback": "restart",
+            }
+            fallback.message = "Clash API недоступен — выполнен рестарт ядра"
+            return fallback
+
         verified = False
         try:
             verified = client.proxy(group).get("now") == name

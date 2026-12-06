@@ -70,7 +70,7 @@ timeout_s = 0.5
         names = [tool["name"] for tool in responses[0]["result"]["tools"]]
         self.assertEqual(names, [
             "v2rayn_status", "v2rayn_servers", "v2rayn_test",
-            "v2rayn_select", "v2rayn_routing", "v2rayn_health",
+            "v2rayn_select", "v2rayn_routing", "v2rayn_health", "v2rayn_clash",
         ])
 
     def test_ping_and_unknown_method(self) -> None:
@@ -178,12 +178,78 @@ class McpThinnessTests(unittest.TestCase):
             "v2rayn_select": "select",
             "v2rayn_routing": "routing",
             "v2rayn_health": "health",
+            "v2rayn_clash": "clash_status",
         }
         tool_names = {tool["name"] for tool in mcp_server.TOOLS}
         self.assertEqual(tool_names, set(mapping))
         for tool_name, method in mapping.items():
             self.assertTrue(callable(getattr(Operations, method, None)),
                             f"{tool_name} должен вызывать Operations.{method}")
+
+
+class McpClashToolTests(unittest.TestCase):
+    """G-13: MCP обязан ходить в Clash API с секретом из дескриптора (не тихий 401)."""
+
+    SECRET = "S" * 43
+
+    def setUp(self) -> None:
+        self.env = support.TempEnvironment()
+
+    def tearDown(self) -> None:
+        self.env.cleanup()
+
+    def _run_clash(self, env_extra: dict[str, str]) -> tuple[dict[str, Any], str]:
+        payload = json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "v2rayn_clash", "arguments": {}},
+        }) + "\n"
+        result = subprocess.run(
+            [sys.executable, MCP], input=payload, capture_output=True, text=True,
+            env=self.env.env(**env_extra), timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        responses = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+        return responses[0]["result"], result.stdout + result.stderr
+
+    def _write_config(self) -> dict[str, str]:
+        state = self.env.state_dir
+        self.env.write_config_toml(
+            f"""
+[control]
+state_dir = "{state}"
+descriptor = "{state / 'control.json'}"
+token_file = "{state / 'ctl.token'}"
+clash_api_descriptor = "{state / 'clash-api.json'}"
+
+[health]
+url = "http://127.0.0.1:9/probe"
+timeout_s = 0.5
+"""
+        )
+        return {"V2RAYN_CTL_CONFIG": str(self.env.config_path)}
+
+    def test_clash_tool_reports_descriptor_endpoint_without_secret(self) -> None:
+        server = support.FakeClashApiServer(secret=self.SECRET)
+        try:
+            self.env.write_clash_descriptor(port=server.port, secret=self.SECRET)
+            env_extra = self._write_config()
+            result, output = self._run_clash(env_extra)
+        finally:
+            server.close()
+
+        self.assertFalse(result.get("isError", False))
+        payload = json.loads(result["content"][0]["text"])
+        self.assertEqual(payload["data"]["endpoint"]["source"], "descriptor")
+        self.assertTrue(payload["data"]["endpoint"]["secret_present"])
+        self.assertNotIn(self.SECRET, output, "секрет не должен попадать в вывод MCP")
+
+    def test_clash_tool_reports_missing_descriptor_as_typed_error(self) -> None:
+        env_extra = self._write_config()
+        result, _ = self._run_clash(env_extra)
+
+        self.assertTrue(result.get("isError"))
+        payload = json.loads(result["content"][0]["text"])
+        self.assertEqual(payload["error"]["code"], "clash_descriptor_missing")
 
 
 if __name__ == "__main__":

@@ -97,6 +97,15 @@ TOOLS: list[dict[str, Any]] = [
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
+    {
+        "name": "v2rayn_clash",
+        "description": (
+            "Диагностика Clash API ядра: адрес и наличие секрета из дескриптора clash-api.json, "
+            "проба GET /proxies и selector-группы для hot-switch. Только чтение; секрет не выводится. "
+            "Ошибка clash_unauthorized означает, что ядро работает со старым секретом."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
 ]
 
 
@@ -152,6 +161,9 @@ def _call_tool(name: str, arguments: Mapping[str, Any] | None) -> dict[str, Any]
         if name == "v2rayn_health":
             report = operations.health()
             return _text({"ok": report.ok, "operation": "health", "report": report.as_dict()})
+
+        if name == "v2rayn_clash":
+            return _text({"ok": True, "operation": "clash", "data": operations.clash_status()})
 
         raise ValueError(f"неизвестный tool: {name}")
     except CtlError as exc:

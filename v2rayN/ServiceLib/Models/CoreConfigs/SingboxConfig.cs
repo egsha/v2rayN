@@ -298,6 +298,14 @@ public class V2ray_Api4Sbox
 public class Clash_Api4Sbox
 {
     public string? external_controller { get; set; }
+
+    /// <summary>
+    ///     G-13: секрет REST API. sing-box проверяет <c>Authorization: Bearer &lt;secret&gt;</c>
+    ///     (docs sing-box, experimental/clash-api). Без него любой локальный процесс читает соединения
+    ///     и переключает узлы (T3). Значение приходит из <c>ClashApiEndpoint</c>, не из конфига.
+    /// </summary>
+    public string? secret { get; set; }
+
     public bool? store_selected { get; set; }
 }
 

@@ -126,6 +126,9 @@ public sealed class AppManager
         //First determine the port value
         _ = StatePort;
         _ = StatePort2;
+        // G-13: Clash API — loopback-порт + секрет; дескриптор публикуется сразу, даже если
+        // control-эндпоинт почему-то не поднялся (он вспомогательный, а адрес нужен всегда).
+        ClashApiEndpoint.Refresh();
 
         Task.Run(async () => await ConfigDbHandler.MigrateProfileExtra()).Wait();
 

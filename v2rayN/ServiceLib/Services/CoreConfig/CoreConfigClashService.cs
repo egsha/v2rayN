@@ -80,8 +80,9 @@ public class CoreConfigClashService(Config config, bool isTunEnabled)
             //external-controller
             //fileContent["external-controller"] = $"{Global.Loopback}:{AppManager.Instance.StatePort2}";
             fileContent.Children[new YamlScalarNode("external-controller")] = new YamlScalarNode($"{Global.Loopback}:{AppManager.Instance.StatePort2}");
-            //fileContent.Remove("secret");
-            fileContent.Children.Remove(new YamlScalarNode("secret"));
+            // G-13: секрет для REST API mihomo (тот же, что у sing-box и в дескрипторе). Раньше строка
+            // просто удалялась — API оставался открытым любому локальному процессу (T3).
+            fileContent.Children[new YamlScalarNode("secret")] = new YamlScalarNode(ClashApiEndpoint.Secret);
             //allow-lan
             if (config.Inbound.First().AllowLANConn)
             {
