@@ -113,7 +113,12 @@ public sealed class ClashApiManager
         return -1;
     }
 
-    public async Task SetActiveProxy(string groupName, string nodeName)
+    /// <summary>
+    ///     F-1: результат <c>PUT /proxies/{group}</c> больше не игнорируется. Только 2xx считается
+    ///     успешным hot-switch; 404 (нет группы/селектора) и любые ошибки транспорта возвращают
+    ///     <c>false</c>, чтобы вызывающая сторона честно сообщала «restarted», а не «ok».
+    /// </summary>
+    public async Task<bool> SetActiveProxy(string groupName, string nodeName)
     {
         try
         {
@@ -125,12 +130,18 @@ public sealed class ClashApiManager
             };
             var jsonString = JsonUtils.Serialize(jsonObject);
             var content = new StringContent(jsonString, Encoding.UTF8, "application/json");
-            await httpClient.PutAsync(url, content);
+            using var response = await httpClient.PutAsync(url, content);
+            if (response.IsSuccessStatusCode)
+            {
+                return true;
+            }
+            Logging.SaveLog($"{_tag}: PUT /proxies/{groupName} -> {(int)response.StatusCode} {response.ReasonPhrase}");
         }
         catch (Exception ex)
         {
             Logging.SaveLog(_tag, ex);
         }
+        return false;
     }
 
     public async Task UpdateClashMode(string mode)

@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Entrypoint CLI v2rayN-Liberty (R5, D6).
+
+Тонкая обёртка: вся логика — в пакете ``v2rayn_ctl`` рядом с этим файлом.
+Требуется Python ≥ 3.11 (stdlib ``tomllib``); pip не нужен.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from v2rayn_ctl.cli import main  # noqa: E402  (путь к пакету добавляется выше)
+
+if __name__ == "__main__":
+    sys.exit(main())

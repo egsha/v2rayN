@@ -324,7 +324,12 @@ public partial class ClashProxiesViewModel : MyReactiveObject
             return;
         }
 
-        await ClashApiManager.Instance.SetActiveProxy(groupName, nodeName);
+        if (!await ClashApiManager.Instance.SetActiveProxy(groupName, nodeName))
+        {
+            // F-1: hot-switch не подтверждён (404/нет селектора/ошибка) — не рапортуем успех.
+            NoticeManager.Instance.Enqueue(ResUI.OperationFailed);
+            return;
+        }
         await GetClashProxies();
         NoticeManager.Instance.Enqueue(ResUI.OperationSuccess);
     }

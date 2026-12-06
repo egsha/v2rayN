@@ -32,6 +32,15 @@ public partial class App : Application
             mainWindow.ViewModel = mainWindowViewModel;
             desktop.MainWindow = mainWindow;
 
+            // R-04 (D6/B′, канал «б»): локальный control-эндпоинт для CLI/MCP. Мутации идут через
+            // тот же MainWindowViewModel.Reload, что и UI (F-7) — второго писателя конфига/ядра нет.
+            // Ошибка старта не должна мешать приложению: control layer вспомогательный.
+            if (!Design.IsDesignMode)
+            {
+                ControlEndpointManager.Instance.ReloadHandler = mainWindowViewModel.Reload;
+                _ = ControlEndpointManager.Instance.StartAsync();
+            }
+
             if (OperatingSystem.IsMacOS())
             {
                 Current?.TryGetFeature<IActivatableLifetime>()?.Activated += OnMacOSActivated;
