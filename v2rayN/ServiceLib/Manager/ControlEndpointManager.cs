@@ -893,11 +893,14 @@ public sealed class ControlEndpointManager
     {
         // G-13: порт Clash API — не константа, а значение AppManager.StatePort2 (учитывает TUN +1).
         // Дескриптор — точка подстановки: клиент читает адрес из файла, а не из кода.
+        // secret появится в G-13 (генерация при старте ядра + запись в конфиг sing-box).
         var descriptor = new JsonObject
         {
             ["host"] = Global.Loopback,
             ["port"] = AppManager.Instance.StatePort2,
             ["secret"] = null,
+            ["pid"] = Environment.ProcessId,
+            ["started_at"] = _startedAt.ToString("O"),
             ["source"] = "AppManager.StatePort2",
             ["updated_at"] = DateTimeOffset.UtcNow.ToString("O"),
         };
