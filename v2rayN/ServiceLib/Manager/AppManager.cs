@@ -72,7 +72,18 @@ public sealed class AppManager
 
         // D5/G-04: run before any file is written into the data directory. Never copies a
         // previous installation automatically; an explicit --import-from is honoured here.
-        var migration = DataHomeMigration.Run();
+        // A failure of this one-time check must never stop the application from starting.
+        DataHomeMigrationResult migration;
+        try
+        {
+            migration = DataHomeMigration.Run();
+        }
+        catch (Exception ex)
+        {
+            Logging.SaveLog("DataHomeMigration: startup check failed", ex);
+            migration = new DataHomeMigrationResult(EDataHomeMigrationState.NotApplicable, ex.Message);
+        }
+
         if (migration.State is not EDataHomeMigrationState.NotApplicable)
         {
             Logging.SaveLog($"DataHomeMigration ({migration.State}): {migration.Message}");
