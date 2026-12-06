@@ -912,6 +912,9 @@
   <data name="AutoSelectNoSuitableServer" xml:space="preserve">
     <value>Auto-select: no suitable node (non-Russian with a valid ping)</value>
   </data>
+  <data name="AutoSelectNoEligibleCountry" xml:space="preserve">
+    <value>Auto-select: no suitable node - Russia: {0}, country unknown: {1}, no ping: {2}</value>
+  </data>
   <data name="AutoSelectManualChoice" xml:space="preserve">
     <value>Auto-select: server chosen manually, keeping it</value>
   </data>

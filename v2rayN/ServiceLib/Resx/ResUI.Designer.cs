@@ -709,6 +709,15 @@ namespace ServiceLib.Resx {
         }
         
         /// <summary>
+        ///   查找类似 Auto-select: no suitable node - Russia: {0}, country unknown: {1}, no ping: {2} 的本地化字符串。
+        /// </summary>
+        public static string AutoSelectNoEligibleCountry {
+            get {
+                return ResourceManager.GetString("AutoSelectNoEligibleCountry", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   查找类似 Auto-select: server chosen manually 的本地化字符串。
         /// </summary>
         public static string AutoSelectManualChoice {

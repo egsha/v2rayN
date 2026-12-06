@@ -2,11 +2,13 @@ using ServiceLib.UdpTest;
 
 namespace ServiceLib.Services;
 
-public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateFunc)
+public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateFunc,
+    ISpeedtestIpInfoProbe? ipInfoProbe = null)
 {
     private static readonly string _tag = "SpeedtestService";
     private readonly Config? _config = config;
     private readonly Func<SpeedTestResult, Task>? _updateFunc = updateFunc;
+    private readonly ISpeedtestIpInfoProbe _ipInfoProbe = ipInfoProbe ?? new ProxySpeedtestIpInfoProbe();
     private readonly Lock _runLock = new();
     private readonly List<CancellationTokenSource> _runCtsList = [];
     private readonly int _speedTestPageSize = config.SpeedTestItem.SpeedTestPageSize ?? Global.SpeedTestPageSize;
@@ -510,22 +512,7 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
             ProfileExManager.Instance.SetTestDelay(it.IndexId, responseTime);
             await UpdateFunc(it.IndexId, responseTime.ToString());
 
-            if (!_config.UiItem.HideColumnIpInfo && responseTime > 0)
-            {
-                using var downloadHandle = new DownloadService
-                {
-                    Handler = handler,
-                    DisposeHandler = false,
-                };
-                var ipInfo = await ConnectionHandler.GetIPInfo(downloadHandle, ct);
-                var ipStr = ipInfo?.ToString() ?? Global.None;
-                ProfileExManager.Instance.SetTestIpInfo(it.IndexId, ipStr);
-                await UpdateIpInfoFunc(it.IndexId, ipStr);
-            }
-            else
-            {
-                await UpdateIpInfoFunc(it.IndexId, ResUI.SpeedtestingSkip);
-            }
+            await CollectIpInfoAsync(it, responseTime, ct);
 
             completedIds.TryAdd(it.IndexId, 0);
         }
@@ -538,6 +525,47 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
             // Ignore
         }
         return responseTime;
+    }
+
+    /// <summary>
+    ///     Собрать гео-признак страны узла (R2) и записать его в результаты теста.
+    ///     <para>
+    ///         G-08 / <c>docs/design-review.md</c> §4: сбор — часть алгоритма автовыбора, а не отображения.
+    ///         Раньше условие было <c>!UiItem.HideColumnIpInfo &amp;&amp; responseTime &gt; 0</c>: пользователь
+    ///         прятал колонку «IP/страна», и автовыбор молча терял признак страны (R2 деградировал).
+    ///         Теперь <c>UiItem.HideColumnIpInfo</c> в этом классе не читается вообще — им управляет только
+    ///         вид (<c>ProfilesView</c>, видимость колонки). Сбор идёт безусловно, если узел ответил на пинг.
+    ///     </para>
+    /// </summary>
+    internal async Task<string> CollectIpInfoAsync(ServerTestItem it, int responseTime,
+        CancellationToken ct = default)
+    {
+        if (responseTime <= 0)
+        {
+            // Узел не ответил: гео спрашивать не через что, и лишний запрос не нужен.
+            await UpdateIpInfoFunc(it.IndexId, ResUI.SpeedtestingSkip);
+            return Global.None;
+        }
+
+        var ipStr = Global.None;
+        try
+        {
+            ipStr = await _ipInfoProbe.TryGetIpInfoAsync(it.Port, ct) ?? Global.None;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Ошибка гео не делает узел невалидным: страна останется неизвестной, и автовыбор
+            // такую ноду не возьмёт (исход no_eligible_country, см. BestServerSelector).
+            Logging.SaveLog($"{_tag}: ip info failed on {it.IndexId}", ex);
+        }
+
+        ProfileExManager.Instance.SetTestIpInfo(it.IndexId, ipStr);
+        await UpdateIpInfoFunc(it.IndexId, ipStr);
+        return ipStr;
     }
 
     private async Task<decimal> DoSpeedTest(ServerTestItem it,

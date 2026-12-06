@@ -220,6 +220,12 @@ public static class BestServerAutoSelectRunner
             {
                 AppEvents.AutoSelectApplied.Publish(result);
             }
+            else if (decision.Selection.Outcome == EBestServerOutcome.NoEligibleCountry)
+            {
+                // G-08: отказ «нет узла с определённой страной» тоже публикуем — иначе после фонового
+                // теста автовыбор «молча ничего не делает»: ни уведомления, ни строки в UI.
+                AppEvents.AutoSelectApplied.Publish(result);
+            }
 
             return result;
         }

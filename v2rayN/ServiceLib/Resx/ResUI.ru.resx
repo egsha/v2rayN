@@ -912,6 +912,9 @@
   <data name="AutoSelectNoSuitableServer" xml:space="preserve">
     <value>Автовыбор: нет подходящего узла (не-РФ с валидным пингом)</value>
   </data>
+  <data name="AutoSelectNoEligibleCountry" xml:space="preserve">
+    <value>Автовыбор: нет подходящего узла — РФ: {0}, страна не определена: {1}, без пинга: {2}</value>
+  </data>
   <data name="AutoSelectManualChoice" xml:space="preserve">
     <value>Автовыбор: узел выбран вручную — не перезаписываю</value>
   </data>

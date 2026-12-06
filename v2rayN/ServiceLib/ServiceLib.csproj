@@ -99,4 +99,9 @@
         <ProjectReference Include="..\ServiceLib.UdpTest\ServiceLib.UdpTest.csproj" />
     </ItemGroup>
 
+    <!-- Тесты проверяют внутренний шаг сбора гео (SpeedtestService.CollectIpInfoAsync) без сети. -->
+    <ItemGroup>
+        <InternalsVisibleTo Include="ServiceLib.Tests" />
+    </ItemGroup>
+
 </Project>

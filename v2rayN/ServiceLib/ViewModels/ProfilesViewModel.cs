@@ -323,8 +323,9 @@ public partial class ProfilesViewModel : MyReactiveObject
             return;
         }
 
-        if (result.HasSelection)
+        if (result.HasSelection || result.Selection?.Outcome == EBestServerOutcome.NoEligibleCountry)
         {
+            // G-08: отказ по стране тоже показываем (со счётчиками) — автовыбор не должен «молчать».
             NoticeManager.Instance.Enqueue(BuildAutoSelectNotice(result));
         }
 
@@ -704,7 +705,13 @@ public partial class ProfilesViewModel : MyReactiveObject
         var selection = result.Selection;
         if (selection is null || !result.HasSelection)
         {
-            return ResUI.AutoSelectNoSuitableServer;
+            // G-08: отказ по стране — не «молча ничего не выбрали», а понятная причина со счётчиками.
+            // Ненулевое «страна не определена» подсказывает, что гео не собралось (IPAPI недоступен,
+            // лимит запросов, пустой IPAPIUrl), а не что узлов не было.
+            return selection?.Outcome == EBestServerOutcome.NoEligibleCountry
+                ? string.Format(ResUI.AutoSelectNoEligibleCountry, selection.ExcludedRussia,
+                    selection.ExcludedUnknownCountry, selection.ExcludedInvalidPing)
+                : ResUI.AutoSelectNoSuitableServer;
         }
 
         var chosen = selection.Ranked.FirstOrDefault(t => t.IndexId == result.SelectedIndexId);
