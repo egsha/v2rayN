@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "profile": "Liberty-Auto",
+  "generatedBy": "W06-F2 (G-12)",
+  "template": "v2rayN/ServiceLib/Sample/custom_routing_liberty.json",
+  "consumer": "W08 (вендоринг SRS в <bin>/srss/)",
+  "cacheDir": "<bin>/srss",
+  "urlTemplate": "https://raw.githubusercontent.com/2dust/sing-box-rules/rule-set-{source}/{tag}.srs",
+  "format": "binary",
+  "httpCheck": "НЕ выполнялась: в G-12 сеть машины не трогаем. Проверить HTTP при сборке W08 (каждый файл из files[] должен отдавать 200 и непустой .srs).",
+  "files": [
+    {
+      "tag": "geosite-category-bank-ru",
+      "file": "geosite-category-bank-ru.srs",
+      "source": "geosite",
+      "usedBy": "Liberty-Auto: банки РФ → direct"
+    },
+    {
+      "tag": "geosite-category-gov-ru",
+      "file": "geosite-category-gov-ru.srs",
+      "source": "geosite",
+      "usedBy": "Liberty-Auto: госуслуги РФ → direct"
+    },
+    {
+      "tag": "geosite-category-ru",
+      "file": "geosite-category-ru.srs",
+      "source": "geosite",
+      "usedBy": "Liberty-Auto: RU-геосайты → direct"
+    },
+    {
+      "tag": "geosite-private",
+      "file": "geosite-private.srs",
+      "source": "geosite",
+      "usedBy": "Liberty-Auto: локальные домены → direct"
+    },
+    {
+      "tag": "geosite-vk",
+      "file": "geosite-vk.srs",
+      "source": "geosite",
+      "usedBy": "Liberty-Auto: VK → direct"
+    },
+    {
+      "tag": "geosite-yandex",
+      "file": "geosite-yandex.srs",
+      "source": "geosite",
+      "usedBy": "Liberty-Auto: Яндекс → direct"
+    }
+  ],
+  "notRequired": [
+    {
+      "tag": "geoip-private",
+      "reason": "geoip:private не превращается в rule_set: генератор отдаёт ip_is_private (SingboxRoutingService.ParseV2Address), SRS не скачивается"
+    }
+  ]
+}

@@ -49,6 +49,22 @@
 `data-dir-notice.txt` сообщение о том, что данные не перенесены, и как импортировать явно
 (`v2rayN --import-from ~/.local/share/v2rayN`). Детали — `docs/reports/03b-data-dir.md`.
 
+### SRS-манифест Liberty-«Auto» (G-12 → вход для W08)
+
+`packaging/srs-manifest.json` фиксирует **ровно те** rule-set-файлы, которые нужны встроенному
+routing-профилю `Liberty-Auto` (шаблон — `v2rayN/ServiceLib/Sample/custom_routing_liberty.json`):
+`geosite-category-ru`, `geosite-category-bank-ru`, `geosite-category-gov-ru`, `geosite-yandex`,
+`geosite-vk`, `geosite-private` — все `<tag>.srs`, формат `binary`. Приложение ищет их в
+`<bin>/srss/<tag>.srs` (`ServiceLib/Services/CoreConfig/Singbox/SingboxRulesetService.cs:78,90`),
+а если файла нет — подставляет remote-URL из `Global.SingboxRulesetUrl`
+(`2dust/sing-box-rules`, `ServiceLib/Global.cs:9`).
+
+W08 вендорит **ровно этот список** и не добавляет лишних файлов. **Проверить HTTP при сборке W08**:
+в G-12 сеть машины не трогалась, доступность имён (особенно `geosite-private.srs`) не подтверждена.
+Согласованность манифеста с шаблоном закреплена тестом
+`SrsManifest_ListsExactlyTheRuleSetsOfTheTemplate`
+(`ServiceLib.Tests/CoreConfig/Singbox/LibertyRoutingGenerationTests.cs`).
+
 ## 2. Smoke-check без установки (обязателен перед W11)
 
 ```bash

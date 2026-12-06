@@ -26,7 +26,12 @@
 		<EmbeddedResource Include="Sample\clash_tun_yaml" />
 		<EmbeddedResource Include="Sample\custom_routing_black" />
 		<EmbeddedResource Include="Sample\custom_routing_global" />
-		<EmbeddedResource Include="Sample\custom_routing_liberty" />
+		<!-- G-12: канонический шаблон Liberty-«Auto» — файл с расширением .json (редактируется как JSON),
+		     а LogicalName сохраняет прежнее имя ресурса (Global.LibertyRoutingFileName), поэтому
+		     код загрузки шаблона не меняется. Второй Include на тот же файл заводить нельзя. -->
+		<EmbeddedResource Include="Sample\custom_routing_liberty.json">
+			<LogicalName>ServiceLib.Sample.custom_routing_liberty</LogicalName>
+		</EmbeddedResource>
 		<EmbeddedResource Include="Sample\custom_routing_white" />
 		<EmbeddedResource Include="Sample\dns_singbox_normal" />
 		<EmbeddedResource Include="Sample\dns_v2ray_normal" />
