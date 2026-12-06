@@ -225,11 +225,18 @@ class ClashApiLocator:
 
     def _from_status(self, status_hint: Mapping[str, Any] | None) -> ClashApiEndpoint:
         status: Mapping[str, Any] | None = status_hint
+        status_error: Exception | None = None
         if status is None and self._status_reader is not None:
             try:
                 status = self._status_reader()
-            except Exception:  # noqa: BLE001 - status недоступен: сообщаем про дескриптор
+            except Exception as exc:  # noqa: BLE001 - status недоступен: сообщаем про дескриптор
+                status_error = exc
                 status = None
+        if status is None:
+            raise ClashDescriptorMissing(
+                f"нет дескриптора Clash API {self.descriptor}, и control-эндпоинт недоступен "
+                f"({status_error or 'status не запрашивался'}). Дескриптор пишет приложение при старте (G-13)."
+            )
         clash = (status or {}).get("clash_api") or {}
         port = clash.get("port")
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:

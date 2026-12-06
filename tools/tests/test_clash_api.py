@@ -146,6 +146,16 @@ class ClashLocatorTests(unittest.TestCase):
         self.assertIn("секрет", ctx.exception.message)
         self.assertIn("clash-api.json", ctx.exception.message)
 
+    def test_missing_descriptor_and_unreachable_status_names_both(self) -> None:
+        def broken_status() -> dict:
+            raise ConnectionError("нет control.json: приложение не запущено")
+
+        with self.assertRaises(ClashDescriptorMissing) as ctx:
+            ClashApiLocator(self.config, status_reader=broken_status).resolve()
+
+        self.assertIn("control-эндпоинт недоступен", ctx.exception.message)
+        self.assertIn("приложение не запущено", ctx.exception.message)
+
 
 class ClashClientSecretTests(unittest.TestCase):
     """Клиент обязан присылать секрет и перечитывать дескриптор при смене порта."""
