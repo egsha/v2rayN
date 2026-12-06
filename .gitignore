@@ -402,3 +402,10 @@ FodyWeavers.xsd
 # JetBrains Rider
 .idea/
 *.sln.iml
+
+# ===== v2rayN-Liberty (D7: секреты только вне git) =====
+*.token
+*.secret
+.env
+private/
+
