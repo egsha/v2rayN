@@ -1172,11 +1172,24 @@ public class Utils
         return Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
     }
 
+    /// <summary>
+    ///     Data directory of the process: everything the application persists — <c>guiConfigs</c>
+    ///     (with <c>guiNConfig.json</c> and <c>guiNDB.db</c>), <c>binConfigs</c>, <c>bin</c>
+    ///     (with <c>srss</c>), <c>guiLogs</c>, <c>guiBackups</c>, <c>guiFonts</c>, <c>guiTemps</c> —
+    ///     hangs off this path. The decision itself lives in <see cref="DataHome" /> (D5, G-04):
+    ///     <c>V2RAYN_DATA_HOME</c> if set, else the local application-data directory in install
+    ///     mode (<c>v2rayN-Liberty</c> on Linux), else the portable directory next to the executable.
+    /// </summary>
     public static string StartupPath()
     {
+        if (DataHome.Explicit() is { } explicitDataHome)
+        {
+            return explicitDataHome;
+        }
+
         if (Environment.GetEnvironmentVariable(Global.LocalAppData) == "1")
         {
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "v2rayN");
+            return DataHome.LocalAppDataDirectory();
         }
 
         return GetBaseDirectory();

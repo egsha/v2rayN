@@ -368,14 +368,30 @@ internal static class Program
         bool RestoreAndRestartRequested,
         NativeWebRestoreReplacement? NativeRestoreReplacement);
 
+    /// <summary>
+    ///     Binds the process to its data directory (D5/G-04).
+    ///     <para>
+    ///         Historically WebAPI understood <c>V2RAYN_DATA_HOME</c> as an XDG-style <i>root</i> and
+    ///         appended the application directory to it. ServiceLib now reads the same variable as the
+    ///         data directory itself (shared with Desktop), so the legacy meaning is translated here,
+    ///         once: the resolved <c>$V2RAYN_DATA_HOME/v2rayN</c> is pinned in
+    ///         <see cref="DataHome.ResolvedEnvVar" />, the published integration tests keep their
+    ///         on-disk layout, and a child process (native restart/update) that inherits both
+    ///         variables re-computes the same pin instead of appending the directory twice.
+    ///     </para>
+    /// </summary>
     private static void PrepareDataScope()
     {
-        var dataHome = Environment.GetEnvironmentVariable("V2RAYN_DATA_HOME");
-        if (!string.IsNullOrWhiteSpace(dataHome))
+        var dataHome = DataHome.Normalize(
+            Environment.GetEnvironmentVariable(DataHome.EnvVar),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.CurrentDirectory);
+        if (dataHome is not null)
         {
-            var fullDataHome = Path.GetFullPath(dataHome);
-            Directory.CreateDirectory(fullDataHome);
-            Environment.SetEnvironmentVariable("XDG_DATA_HOME", fullDataHome);
+            var legacyDataHome = Path.Combine(dataHome, DataHome.LegacyDirectoryName);
+            Directory.CreateDirectory(legacyDataHome);
+            Environment.SetEnvironmentVariable(DataHome.ResolvedEnvVar, legacyDataHome);
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", dataHome);
             Environment.SetEnvironmentVariable(Global.LocalAppData, "1");
             return;
         }

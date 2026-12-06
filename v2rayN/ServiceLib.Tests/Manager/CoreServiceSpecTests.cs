@@ -144,13 +144,39 @@ public class CoreServiceSpecTests
     {
         var execStart = "ExecStart=" + CoreServiceSpec.UnitExecStart;
 
+        // D5/G-04: the expanded path is the fork data directory, not the legacy one.
         await CoreServiceSpec.ParseUnitConfigPath(execStart, "/home/egsha")
-            .Should().BeEqualTo("/home/egsha/.local/share/v2rayN/binConfigs/config.json");
+            .Should().BeEqualTo("/home/egsha/.local/share/v2rayN-Liberty/binConfigs/config.json");
 
         await CoreServiceSpec.ParseUnitConfigPath(null, "/home/egsha").Should().BeNull();
         await CoreServiceSpec.ParseUnitConfigPath("", "/home/egsha").Should().BeNull();
         await CoreServiceSpec.ParseUnitConfigPath("ExecStart=/usr/bin/foo run", "/home/egsha").Should().BeNull();
         await CoreServiceSpec.ParseUnitConfigPath("ExecStart=/usr/bin/foo run -c", "/home/egsha").Should().BeNull();
+    }
+
+    [Test]
+    public async Task DataRootTemplate_MatchesTheServiceLibDataDirectory()
+    {
+        // D5/G-04: the unit must read the config file the application writes, otherwise every TUN
+        // launch is rejected with -2 (IsUnitConfigPathConsistent). The comparison goes through the
+        // real resolver, not through the constant that defines the template.
+        var home = DataHome.HomeDirectory();
+        var unitConfigPath = CoreServiceSpec.ParseUnitConfigPath(
+            "ExecStart=" + CoreServiceSpec.UnitExecStart,
+            home);
+
+        var expected = Path.Combine(
+            DataHome.ResolveLocalAppData(Path.Combine(home, ".local", "share"), true),
+            "binConfigs",
+            CoreServiceSpec.CoreConfigFileName);
+
+        await unitConfigPath.Should().BeEqualTo(expected);
+        await CoreServiceSpec.UnitWorkingDirectory
+            .Should().BeEqualTo(Path.GetDirectoryName(expected)!.Replace('\\', '/').Replace(home, "%h", StringComparison.Ordinal));
+
+        // The Linux default of the code and the unit's directory name are the same string.
+        await CoreServiceSpec.DataRootTemplate
+            .Should().BeEqualTo("%h/.local/share/" + DataHome.LinuxDirectoryName);
     }
 
     [Test]

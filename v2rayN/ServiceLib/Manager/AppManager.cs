@@ -59,12 +59,29 @@ public sealed class AppManager
 
     public bool InitApp()
     {
-        if (Utils.HasWritePermission() == false)
+        // D5/G-04: an explicit V2RAYN_DATA_HOME means "the data lives outside the install
+        // directory" — the same mode the read-only install switch below selects. Without this
+        // the bin/ mirroring in CoreManager would stay in portable mode while StartupPath()
+        // already serves the new directory.
+        if (DataHome.Explicit() is not null || Utils.HasWritePermission() == false)
         {
             Environment.SetEnvironmentVariable(Global.LocalAppData, "1", EnvironmentVariableTarget.Process);
         }
 
         Logging.Setup();
+
+        // D5/G-04: run before any file is written into the data directory. Never copies a
+        // previous installation automatically; an explicit --import-from is honoured here.
+        var migration = DataHomeMigration.Run();
+        if (migration.State is not EDataHomeMigrationState.NotApplicable)
+        {
+            Logging.SaveLog($"DataHomeMigration ({migration.State}): {migration.Message}");
+            if (migration.HasNotice)
+            {
+                Console.Error.WriteLine(migration.Message);
+            }
+        }
+
         if (ConfigTextHandler.Init() != true)
         {
             return false;

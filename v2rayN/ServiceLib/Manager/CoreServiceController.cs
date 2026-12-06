@@ -84,12 +84,12 @@ public static class CoreServiceSpec
 
     /// <summary>
     ///     Data directory template; <c>%h</c> is the home of the unit's <c>User=</c>.
-    ///     It mirrors the directory the ServiceLib code writes today
-    ///     (<c>Utils.cs</c>: <c>LocalApplicationData/v2rayN</c>, G-04 still open). When the data
-    ///     directory moves to <c>v2rayN-Liberty</c> (W08/W11), this constant and the unit's
-    ///     <c>ExecStart</c> change together — the app verifies the pair at runtime.
+    ///     It mirrors the directory <see cref="Common.DataHome" /> selects on Linux
+    ///     (<c>Utils.cs</c>: <c>LocalApplicationData/v2rayN-Liberty</c>, D5/G-04). The name comes
+    ///     from <see cref="Common.DataHome.LinuxDirectoryName" />, so code and unit cannot drift;
+    ///     the app additionally verifies the pair at runtime (<see cref="ParseUnitConfigPath" />).
     /// </summary>
-    public const string DataRootTemplate = "%h/.local/share/v2rayN";
+    public const string DataRootTemplate = "%h/.local/share/" + DataHome.LinuxDirectoryName;
 
     /// <summary>Config file name written by the application (<c>Global.CoreConfigFileName</c>).</summary>
     public const string CoreConfigFileName = "config.json";

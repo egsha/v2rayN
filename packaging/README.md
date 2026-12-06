@@ -12,7 +12,7 @@
 | `packaging/v2rayn-core.service` | `/etc/systemd/system/v2rayn-core.service` | `0644 root:root` | W11 |
 | `packaging/sudoers.d/90-v2rayn-liberty` | `/etc/sudoers.d/90-v2rayn-liberty` | `0440 root:root` | W11 |
 | бинарник sing-box | `/opt/v2rayn-liberty/bin/sing_box/sing-box` (root-owned, исполняемый) | `0755 root:root` | W08/W11 |
-| конфиг ядра (пишет приложение) | `~/.local/share/v2rayN/binConfigs/config.json` | пользователь | приложение |
+| конфиг ядра (пишет приложение) | `~/.local/share/v2rayN-Liberty/binConfigs/config.json` | пользователь | приложение |
 
 Приложение **не** копирует ничего в `/etc`: оно только пишет конфиг и вызывает три
 разрешённые команды `systemctl`.
@@ -33,14 +33,21 @@
 Для другого пользователя меняются обе строки в юните и имя в трёх строках sudoers —
 это одна строка в каждом файле, других мест нет.
 
-### Путь данных (G-04, пока не закрыт)
+### Путь данных (G-04 — закрыт в W04-F)
 
-Юнит читает `%h/.local/share/v2rayN/binConfigs/config.json` — **тот же каталог, который
-код использует сегодня** (`Utils.cs`: `LocalApplicationData/v2rayN`). После переезда на
-`~/.local/share/v2rayN-Liberty` (D5, W08/W11) меняются два места: `ExecStart=`/`WorkingDirectory=`
-в юните и `CoreServiceSpec.DataRootTemplate` в коде. Приложение проверяет пару на старте
-(`CoreServiceSpec.ParseUnitConfigPath`): если юнит читает другой конфиг, чем пишет
-приложение, запуск отклоняется с понятной ошибкой, а не «молча работает не с тем файлом».
+Юнит читает `%h/.local/share/v2rayN-Liberty/binConfigs/config.json` — **тот же каталог,
+который код выбирает с W04-F**: `ServiceLib/Common/DataHome.cs` (`V2RAYN_DATA_HOME` → иначе
+`LocalApplicationData/v2rayN-Liberty` на Linux, `.../v2rayN` на Windows/macOS без изменений).
+Имя каталога в коде и в юните общее: `CoreServiceSpec.DataRootTemplate` собран из
+`DataHome.LinuxDirectoryName`, поэтому расходятся они не могут. Дополнительно приложение
+проверяет пару на старте (`CoreServiceSpec.ParseUnitConfigPath` /
+`IsUnitConfigPathConsistent`): если юнит читает другой конфиг, чем пишет приложение, запуск
+отклоняется с понятной ошибкой (`-2`), а не «молча работает не с тем файлом».
+
+Прежний каталог AUR-клиента `~/.local/share/v2rayN` форк **не считает своими данными и никогда
+не пишет в него**: при первом старте с пустым новым каталогом он только пишет в лог и в
+`data-dir-notice.txt` сообщение о том, что данные не перенесены, и как импортировать явно
+(`v2rayN --import-from ~/.local/share/v2rayN`). Детали — `docs/reports/03b-data-dir.md`.
 
 ## 2. Smoke-check без установки (обязателен перед W11)
 
