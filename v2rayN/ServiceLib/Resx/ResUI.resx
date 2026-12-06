@@ -1989,4 +1989,22 @@ The "Get Certificate" action may fail if a self-signed certificate is used or if
   <data name="MsgCheckUpdateViaGitRefsFailed" xml:space="preserve">
     <value>Git references for {0} are unavailable</value>
   </data>
+  <data name="TunServiceNotInstalled" xml:space="preserve">
+    <value>TUN mode requires the v2rayn-core.service system service. Install the service from packaging/ (see packaging/README.md): no root password will be requested afterwards.</value>
+  </data>
+  <data name="TunServiceUnsupportedCore" xml:space="preserve">
+    <value>v2rayn-core.service runs sing-box, so TUN is available only for a sing-box core. Switch this server to sing-box or disable TUN.</value>
+  </data>
+  <data name="TunServicePreServiceUnsupported" xml:space="preserve">
+    <value>This launch needs a separate TUN pre-socks core (Xray + legacy protect), which v2rayn-core.service does not run. Use a sing-box profile for TUN.</value>
+  </data>
+  <data name="TunServiceUnsupportedPlatform" xml:space="preserve">
+    <value>TUN via v2rayn-core.service is supported on Linux only.</value>
+  </data>
+  <data name="TunServiceNotRunning" xml:space="preserve">
+    <value>{0} is started but the local proxy port is not reachable. Check: systemctl status {0}</value>
+  </data>
+  <data name="TunServiceStartFailed" xml:space="preserve">
+    <value>Failed to start {0}: {1}</value>
+  </data>
 </root>

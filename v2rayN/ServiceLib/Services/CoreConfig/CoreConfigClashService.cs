@@ -5,7 +5,7 @@ namespace ServiceLib.Services.CoreConfig;
 /// <summary>
 /// Core configuration file processing class.
 /// The TUN state is taken as a snapshot so the generated config always agrees
-/// with the launch elevation decision (see CoreManager.ShouldRunAsSudo).
+/// with the launch mode decision (see CoreServiceSpec.EvaluateTunLaunch).
 /// </summary>
 public class CoreConfigClashService(Config config, bool isTunEnabled)
 {

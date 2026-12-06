@@ -14,7 +14,14 @@ public class CoreManager
 
     private ProcessService? _processService;
     private ProcessService? _processPreService;
-    private bool _linuxSudo = false;
+
+    /// <summary>
+    ///     True when the running core is owned by <c>v2rayn-core.service</c> instead of a child
+    ///     process of this application (R1 privilege backend, D4). In that mode there is no
+    ///     <see cref="ProcessService" /> handle: liveness comes from <c>systemctl is-active</c>.
+    /// </summary>
+    private bool _serviceManaged;
+
     private Func<bool, string, Task>? _updateFunc;
     private const string _tag = "CoreHandler";
 
@@ -96,7 +103,31 @@ public class CoreManager
             return;
         }
 
-        await WaitForProxyPort(preContext);
+        if (_serviceManaged)
+        {
+            // The unit owns the process: wait for its local inbound instead of a child handle.
+            // Custom configs may not listen on the GUI inbound port at all, so for them only
+            // the unit state is checked.
+            var portReady = true;
+            if (mainContext.Node.ConfigType != EConfigType.Custom)
+            {
+                var port = AppManager.Instance.GetLocalPort(EInboundProtocol.socks);
+                portReady = await WaitForProxyPort(port);
+            }
+            var active = await CoreServiceController.Instance.IsActiveAsync();
+            if (!portReady || !active)
+            {
+                await CoreServiceController.Instance.StopAsync();
+                _serviceManaged = false;
+                await UpdateFunc(true, string.Format(ResUI.TunServiceNotRunning, CoreServiceSpec.ServiceName));
+                return;
+            }
+        }
+        else
+        {
+            await WaitForTunProxyPort(preContext);
+        }
+
         if (!await CoreStartPreService(preContext))
         {
             // Keep the ordinary proxy core available when only the optional TUN
@@ -107,7 +138,7 @@ public class CoreManager
 
         AppManager.Instance.RunningCoreType = preContext?.RunCoreType ?? mainContext.RunCoreType;
 
-        if (_processService != null)
+        if (_processService != null || _serviceManaged)
         {
             await UpdateFunc(true, $"{node.GetSummary()}");
         }
@@ -158,10 +189,10 @@ public class CoreManager
     {
         try
         {
-            if (_linuxSudo)
+            if (_serviceManaged)
             {
-                await CoreAdminManager.Instance.KillProcessAsLinuxSudo();
-                _linuxSudo = false;
+                await CoreServiceController.Instance.StopAsync();
+                _serviceManaged = false;
             }
 
             if (_processService != null)
@@ -192,8 +223,31 @@ public class CoreManager
         var coreType = AppManager.Instance.GetCoreType(node, node.ConfigType);
         var coreInfo = CoreInfoManager.Instance.GetCoreInfo(coreType);
 
+        if (Utils.IsNonWindows())
+        {
+            var decision = EvaluateLaunch(context.IsTunEnabled, isPreService: false, coreType);
+            if (decision.IsRejected)
+            {
+                await UpdateFunc(true, GetTunBackendMessage(decision.Problem));
+                return false;
+            }
+            if (decision.Mode == ECoreLaunchMode.Service)
+            {
+                // The config has just been written; the unit reads the same fixed path.
+                var result = await CoreServiceController.Instance.RestartAsync();
+                if (!result.Success)
+                {
+                    await UpdateFunc(true, string.Format(ResUI.TunServiceStartFailed, CoreServiceSpec.ServiceName, result.Output));
+                    return false;
+                }
+                _serviceManaged = true;
+                _processService = null;
+                return true;
+            }
+        }
+
         var displayLog = node.ConfigType != EConfigType.Custom || node.DisplayLog;
-        var proc = await RunProcess(coreInfo, Global.CoreConfigFileName, displayLog, true, context.IsTunEnabled);
+        var proc = await RunProcess(coreInfo, Global.CoreConfigFileName, displayLog, true);
         if (proc is null)
         {
             return false;
@@ -216,6 +270,19 @@ public class CoreManager
         }
 
         var preCoreType = preContext.Node?.CoreType ?? ECoreType.sing_box;
+
+        if (Utils.IsNonWindows())
+        {
+            // The unit runs a single sing-box process; a TUN carried by a separate pre-socks
+            // core (Xray + legacy protect) is out of its scope and must be refused explicitly.
+            var decision = EvaluateLaunch(preContext.IsTunEnabled, isPreService: true, preCoreType);
+            if (decision.IsRejected)
+            {
+                await UpdateFunc(true, GetTunBackendMessage(decision.Problem));
+                return false;
+            }
+        }
+
         var fileName = Utils.GetBinConfigPath(Global.CorePreConfigFileName);
         var result = await CoreConfigHandler.GenerateClientConfig(preContext, fileName);
         if (!result.Success)
@@ -227,7 +294,7 @@ public class CoreManager
         }
 
         var coreInfo = CoreInfoManager.Instance.GetCoreInfo(preCoreType);
-        var proc = await RunProcess(coreInfo, Global.CorePreConfigFileName, true, true, preContext.IsTunEnabled);
+        var proc = await RunProcess(coreInfo, Global.CorePreConfigFileName, true, true);
         if (proc is null)
         {
             return false;
@@ -242,21 +309,25 @@ public class CoreManager
         await _updateFunc?.Invoke(notify, msg);
     }
 
-    private static async Task WaitForProxyPort(CoreConfigContext? preContext)
+    private static async Task WaitForTunProxyPort(CoreConfigContext? preContext)
     {
-        if (preContext is null)
-        {
-            return;
-        }
-        if (!preContext.IsTunEnabled)
+        if (preContext is null || !preContext.IsTunEnabled)
         {
             return;
         }
 
+        await WaitForProxyPort(preContext.Node.Port);
+    }
+
+    /// <summary>
+    ///     Waits until the local SOCKS inbound answers; returns false when the timeout expires.
+    ///     Readiness is port-based, so it is independent of who owns the core process.
+    /// </summary>
+    private static async Task<bool> WaitForProxyPort(int port)
+    {
         using var rootCts = new CancellationTokenSource(Global.LocalFetch);
         var rootToken = rootCts.Token;
 
-        var port = preContext.Node.Port;
         // SOCKS5 client greeting: VER=5, NMETHODS=1, METHOD=0x00 (no auth)
         ReadOnlyMemory<byte> greeting = new byte[] { 0x05, 0x01, 0x00 };
         var buf = new byte[2];
@@ -279,7 +350,7 @@ public class CoreManager
                 // Server selection: VER=5, METHOD=0x00 — proxy is fully ready
                 if (read == 2 && buf[0] == 0x05)
                 {
-                    return;
+                    return true;
                 }
             }
             catch (OperationCanceledException)
@@ -289,7 +360,7 @@ public class CoreManager
                     continue;
                 }
                 Logging.SaveLog($"WaitForProxyPort Timeout waiting for proxy port {port} to be ready.");
-                return;
+                return false;
             }
             catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused)
             {
@@ -301,7 +372,7 @@ public class CoreManager
                 catch (OperationCanceledException)
                 {
                     Logging.SaveLog($"WaitForProxyPort Timeout waiting for proxy port {port} to be ready.");
-                    return;
+                    return false;
                 }
             }
             catch
@@ -309,6 +380,7 @@ public class CoreManager
                 // Ignore other exceptions and continue
             }
         }
+        return false;
     }
 
     #endregion Private
@@ -316,43 +388,44 @@ public class CoreManager
     #region Process
 
     /// <summary>
-    ///     Decides whether a core launch must be elevated on non-Windows platforms.
-    ///     The TUN state comes from the immutable <see cref="CoreConfigContext" /> snapshot that
-    ///     generated the config, never from the live mutable config: the generated config and the
-    ///     launch mode must always agree, even if TUN is toggled while a reload is in flight.
+    ///     Pure launch-mode decision for one core launch (D4). Windows keeps its own admin
+    ///     path, so this is only consulted on non-Windows hosts.
     /// </summary>
-    public static bool ShouldRunAsSudo(bool isTunLaunch, ECoreType? coreType, bool isNonWindows)
-    {
-        return isTunLaunch
-            && coreType is ECoreType.sing_box or ECoreType.mihomo or ECoreType.Xray
-            && isNonWindows;
-    }
+    private static TunLaunchDecision EvaluateLaunch(bool isTunLaunch, bool isPreService, ECoreType? coreType)
+        => CoreServiceSpec.EvaluateTunLaunch(
+            isTunLaunch,
+            Utils.IsLinux(),
+            isPreService,
+            coreType,
+            CoreServiceController.Instance.IsInstalled());
 
-    private async Task<ProcessService?> RunProcess(CoreInfo? coreInfo, string configPath, bool displayLog, bool mayNeedSudo, bool isTunLaunch = false)
+    /// <summary>User-facing explanation for a refused TUN launch (never a password prompt).</summary>
+    private static string GetTunBackendMessage(ETunBackendProblem problem) => problem switch
+    {
+        ETunBackendProblem.ServiceNotInstalled => ResUI.TunServiceNotInstalled,
+        ETunBackendProblem.UnsupportedCoreType => ResUI.TunServiceUnsupportedCore,
+        ETunBackendProblem.PreServiceNotSupported => ResUI.TunServicePreServiceUnsupported,
+        ETunBackendProblem.UnsupportedPlatform => ResUI.TunServiceUnsupportedPlatform,
+        _ => ResUI.FailedToRunCore,
+    };
+
+    private async Task<ProcessService?> RunProcess(CoreInfo? coreInfo, string configPath, bool displayLog, bool notifyOnError)
     {
         var fileName = CoreInfoManager.Instance.GetCoreExecFile(coreInfo, out var msg);
         if (fileName.IsNullOrEmpty())
         {
-            await UpdateFunc(mayNeedSudo, msg);
+            await UpdateFunc(notifyOnError, msg);
             return null;
         }
 
         try
         {
-            if (mayNeedSudo
-                && ShouldRunAsSudo(isTunLaunch, coreInfo.CoreType, Utils.IsNonWindows()))
-            {
-                _linuxSudo = true;
-                await CoreAdminManager.Instance.Init(_config, _updateFunc);
-                return await CoreAdminManager.Instance.RunProcessAsLinuxSudo(fileName, coreInfo, configPath);
-            }
-
             return await RunProcessNormal(fileName, coreInfo, configPath, displayLog);
         }
         catch (Exception ex)
         {
             Logging.SaveLog(_tag, ex);
-            await UpdateFunc(mayNeedSudo, ex.Message);
+            await UpdateFunc(notifyOnError, ex.Message);
             return null;
         }
     }

@@ -2842,6 +2842,60 @@ namespace ServiceLib.Resx {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to TUN mode requires the v2rayn-core.service system service.
+        /// </summary>
+        public static string TunServiceNotInstalled {
+            get {
+                return ResourceManager.GetString("TunServiceNotInstalled", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to v2rayn-core.service runs sing-box, so TUN is available only for a sing-box core.
+        /// </summary>
+        public static string TunServiceUnsupportedCore {
+            get {
+                return ResourceManager.GetString("TunServiceUnsupportedCore", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to This launch needs a separate TUN pre-socks core.
+        /// </summary>
+        public static string TunServicePreServiceUnsupported {
+            get {
+                return ResourceManager.GetString("TunServicePreServiceUnsupported", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to TUN via v2rayn-core.service is supported on Linux only.
+        /// </summary>
+        public static string TunServiceUnsupportedPlatform {
+            get {
+                return ResourceManager.GetString("TunServiceUnsupportedPlatform", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to The service is started but the local proxy port is not reachable.
+        /// </summary>
+        public static string TunServiceNotRunning {
+            get {
+                return ResourceManager.GetString("TunServiceNotRunning", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Failed to start the core service.
+        /// </summary>
+        public static string TunServiceStartFailed {
+            get {
+                return ResourceManager.GetString("TunServiceStartFailed", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   查找类似 Add Common DNS Hosts 的本地化字符串。
         /// </summary>
         public static string TbAddCommonDNSHosts {

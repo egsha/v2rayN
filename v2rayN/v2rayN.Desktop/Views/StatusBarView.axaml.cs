@@ -1,4 +1,3 @@
-using DialogHostAvalonia;
 using v2rayN.Desktop.Common;
 
 namespace v2rayN.Desktop.Views;
@@ -37,12 +36,6 @@ public partial class StatusBarView : ReactiveUserControl<StatusBarViewModel>
                 interaction.SetOutput(RxVoid.Default);
             }).DisposeWith(disposables);
 
-            ViewModel.PasswordInputInteraction.RegisterHandler(async interaction =>
-            {
-                var result = await PasswordInputAsync();
-                interaction.SetOutput(result);
-            }).DisposeWith(disposables);
-
             ViewModel.DispatcherRefreshIconInteraction.RegisterHandler(interaction =>
             {
                 Dispatcher.UIThread.Post(RefreshIcon, DispatcherPriority.Default);
@@ -70,22 +63,6 @@ public partial class StatusBarView : ReactiveUserControl<StatusBarViewModel>
             iconslist[0].Icon = desktop.MainWindow.Icon;
             TrayIcon.SetIcons(Application.Current, iconslist);
         }
-    }
-
-    private async Task<string?> PasswordInputAsync()
-    {
-        var dialog = new SudoPasswordInputView();
-        var obj = await DialogHost.Show(dialog);
-
-        var password = obj?.ToString();
-        if (password.IsNullOrEmpty())
-        {
-            togEnableTun.IsChecked = false;
-            return password;
-        }
-
-        AppManager.Instance.LinuxSudoPwd = password;
-        return password;
     }
 
     private void TxtRunningServerDisplay_Tapped(object? sender, Avalonia.Input.TappedEventArgs e)

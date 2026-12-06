@@ -29,8 +29,6 @@ public sealed class AppManager
         }
     }
 
-    public string LinuxSudoPwd { get; set; }
-
     public bool ShowInTaskbar { get; set; }
 
     public ECoreType RunningCoreType { get; set; }

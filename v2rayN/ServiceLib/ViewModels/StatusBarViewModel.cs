@@ -3,7 +3,6 @@ namespace ServiceLib.ViewModels;
 public partial class StatusBarViewModel : MyReactiveObject
 {
     public Interaction<string, RxVoid> SetClipboardDataInteraction { get; } = new();
-    public Interaction<RxVoid, string?> PasswordInputInteraction { get; } = new();
     public Interaction<RxVoid, RxVoid> DispatcherRefreshIconInteraction { get; } = new();
     public EventChannel<bool> SubscriptionsUpdateRequested { get; } = new();
     public EventChannel<bool?> ShowHideWindowRequested { get; } = new();
@@ -105,6 +104,10 @@ public partial class StatusBarViewModel : MyReactiveObject
         }
         else
         {
+            if (_config.TunModeItem.EnableTun)
+            {
+                Logging.SaveLog($"TUN is enabled in the config but {CoreServiceSpec.ServiceName} is not installed; TUN stays off");
+            }
             _config.TunModeItem.EnableTun = EnableTun = false;
         }
 
@@ -395,12 +398,14 @@ public partial class StatusBarViewModel : MyReactiveObject
             }
             else
             {
-                var password = await PasswordInputInteraction.HandleSafe(RxVoid.Default);
-                if (password.IsNullOrEmpty())
-                {
-                    _config.TunModeItem.EnableTun = false;
-                    return;
-                }
+                // R1 (D4): no interactive password escalation. Without the privilege backend the
+                // launch is refused with an actionable hint instead of a password prompt.
+                _config.TunModeItem.EnableTun = false;
+                EnableTun = false;
+                NoticeManager.Instance.Enqueue(Utils.IsMacOS()
+                    ? ResUI.TunServiceUnsupportedPlatform
+                    : ResUI.TunServiceNotInstalled);
+                return;
             }
         }
 
@@ -414,13 +419,10 @@ public partial class StatusBarViewModel : MyReactiveObject
         {
             return Utils.IsAdministrator();
         }
-        else if (Utils.IsLinux())
+        if (Utils.IsLinux())
         {
-            return AppManager.Instance.LinuxSudoPwd.IsNotEmpty();
-        }
-        else if (Utils.IsMacOS())
-        {
-            return AppManager.Instance.LinuxSudoPwd.IsNotEmpty();
+            // R1: TUN is granted by the installed system service, never by a sudo password.
+            return CoreServiceController.Instance.IsInstalled();
         }
         return false;
     }

@@ -1,0 +1,14 @@
+# v2rayN-Liberty privilege backend (D4): exactly three systemctl verbs on v2rayn-core.service.
+# The user interface never asks for a sudo password: it runs `sudo -n /usr/bin/systemctl <verb> ...`
+# and a missing rule fails immediately instead of prompting.
+#
+# is-active / status are intentionally NOT listed: they work without root
+# (verified 06.12.2026: `systemctl is-active v2rayn-core.service` -> inactive, rc=4).
+# Alternatives with `|` are not sudoers syntax: visudo -cf accepts them, but the rule
+# then never matches any real invocation (G-05, docs/design-review.md §2.1).
+#
+# Install (W11, root): install -m 0440 -o root -g root 90-v2rayn-liberty /etc/sudoers.d/
+# Smoke check without installing: visudo -cf packaging/sudoers.d/90-v2rayn-liberty
+egsha ALL=(root) NOPASSWD: /usr/bin/systemctl start v2rayn-core.service
+egsha ALL=(root) NOPASSWD: /usr/bin/systemctl stop v2rayn-core.service
+egsha ALL=(root) NOPASSWD: /usr/bin/systemctl restart v2rayn-core.service

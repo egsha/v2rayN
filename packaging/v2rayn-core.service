@@ -1,0 +1,37 @@
+[Unit]
+Description=v2rayN-Liberty core (sing-box, TUN privilege backend R1/D4)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# D4': the core runs as the desktop user with only the capabilities TUN needs.
+# Consequences: cache.db/srss stay user-owned, the unit never runs a user-writable
+# binary as root, and the TUN device can be killed by the user. `systemctl start|stop|restart`
+# still needs root, granted narrowly by /etc/sudoers.d/90-v2rayn-liberty.
+User=egsha
+Group=egsha
+
+# The application writes the config here (Utils.cs: LocalApplicationData/v2rayN/binConfigs,
+# G-04 move to v2rayN-Liberty is not applied yet). The app verifies at runtime that the
+# config path in ExecStart equals its own -- see CoreServiceSpec.ParseUnitConfigPath.
+WorkingDirectory=%h/.local/share/v2rayN/binConfigs
+ExecStart=/opt/v2rayn-liberty/bin/sing_box/sing-box run -c %h/.local/share/v2rayN/binConfigs/config.json --disable-color
+
+# TUN + routes need CAP_NET_ADMIN; raw sockets (ICMP/ping in rules) need CAP_NET_RAW.
+# Spike 06.12.2026 (unshare -r -n -> ip tuntap add probe0 mode tun): capability is
+# sufficient to create the device. auto_route in the host netns is verified at W11;
+# if it turns out to need full root, switch User= to root (single-line change).
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+
+# Keep the environment clean: no new privileges can be gained by the core binary.
+NoNewPrivileges=yes
+
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

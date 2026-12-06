@@ -1989,4 +1989,22 @@
   <data name="MsgCheckUpdateViaGitRefsFailed" xml:space="preserve">
     <value>Ссылки Git для {0} недоступны</value>
   </data>
+  <data name="TunServiceNotInstalled" xml:space="preserve">
+    <value>Режим TUN требует системной службы v2rayn-core.service. Установите службу из packaging/ (см. packaging/README.md) — после этого пароль root не запрашивается.</value>
+  </data>
+  <data name="TunServiceUnsupportedCore" xml:space="preserve">
+    <value>Служба v2rayn-core.service запускает sing-box, поэтому TUN доступен только для ядра sing-box. Переключите сервер на sing-box или отключите TUN.</value>
+  </data>
+  <data name="TunServicePreServiceUnsupported" xml:space="preserve">
+    <value>Этот запуск требует отдельного pre-socks ядра для TUN (Xray + legacy protect); v2rayn-core.service его не запускает. Используйте профиль sing-box для TUN.</value>
+  </data>
+  <data name="TunServiceUnsupportedPlatform" xml:space="preserve">
+    <value>TUN через v2rayn-core.service поддерживается только на Linux.</value>
+  </data>
+  <data name="TunServiceNotRunning" xml:space="preserve">
+    <value>Служба {0} запущена, но локальный прокси-порт не отвечает. Проверьте: systemctl status {0}</value>
+  </data>
+  <data name="TunServiceStartFailed" xml:space="preserve">
+    <value>Не удалось запустить {0}: {1}</value>
+  </data>
 </root>
