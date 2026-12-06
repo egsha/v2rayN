@@ -1,21 +1,65 @@
-# packaging · v2rayN-Liberty privilege backend (R1 / D4)
+# packaging · установка v2rayN-Liberty (R1/D4, D5, S6)
 
-Здесь лежат **артефакты для установки** привилегированного бэкенда TUN. На этом этапе (W04)
-они только собраны и проверены синтаксически; **в систему ничего не устанавливается** —
-установка выполняется карточкой **W11** (`t_29de703c`, «Деплой-1: одноразовый привилегированный setup»)
-после аудита Критика (W09).
+Здесь лежат артефакты установки и описание **фактической схемы**, которую реализуют
+`scripts/build-dist.sh`, `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/smoke.sh` (W08).
+На этапе W08 в систему **ничего не устанавливалось**: проверялись `--dry-run`,
+DESTDIR-песочница (`--root`) и статические проверки. Реальная установка — **W11**
+(`t_29de703c`, «Деплой-1: одноразовый привилегированный setup») после аудита W09.
 
-## 1. Что куда ставится
+## 1. Дистрибутив
 
-| Файл в репо | Куда | Права | Кто ставит |
+`scripts/build-dist.sh` собирает `dist/v2rayn-liberty-<version>-linux-x64.tar.gz`:
+
+| Путь в архиве | Что | Источник |
+|---|---|---|
+| `app/` | публикация `v2rayN.Desktop` (Release, `linux-x64`, framework-dependent) | `dotnet publish` |
+| `bin/sing_box/` | ядро sing-box + `libcronet.so` + `LICENSE` | `~/.local/share/v2rayN/bin/sing_box` (AUR-клиент 7.25.6) |
+| `tools/` | CLI `v2rayn-ctl`, пакет `v2rayn_ctl`, MCP `v2rayn_mcp/server.py`, unittest'ы | `repo/tools/` |
+| `share/srss/` | место под SRS Liberty-«Auto» (G-07); сейчас пусто + README | `repo/packaging/srss/` (появится в G-07) |
+| `share/sample/custom_routing_liberty.json` | канонический JSON Liberty-«Auto» (G-12) | `v2rayN/ServiceLib/Sample/` |
+| `packaging/` | unit, sudoers, `srs-manifest.json`, этот README | `repo/packaging/` |
+| `scripts/` | `install.sh`, `uninstall.sh`, `smoke.sh` | `repo/scripts/` |
+| `VERSION`, `BUILD-INFO` | версия и сведения о сборке (commit, дата, версия ядра) | `git describe` / `dotnet` |
+| `SHA256SUMS` | **внутренний** манифест всех файлов архива (пути относительные) | build-dist |
+
+Версия берётся из `git describe --tags --always --dirty` (файла `VERSION` в репозитории нет;
+поддерживается и он, и `--version`). Пример: `8.0.3-17-g57dacaf4`.
+
+Контрольные суммы двух уровней:
+
+* `dist/SHA256SUMS` — SHA-256 самого архива, путь указан от корня проекта, поэтому
+  литеральная проверка работает из корня: `sha256sum -c dist/SHA256SUMS`;
+* `SHA256SUMS` **внутри** архива — все файлы; после распаковки: `sha256sum -c SHA256SUMS`.
+  G-07 добавляет `.srs` в `packaging/srss/`, build-dist автоматически копирует их в
+  `share/srss/` и включает во внутренний манифест — механизм менять не нужно.
+
+Архив собирается с `--sort=name --owner=0 --group=0 --numeric-owner --mtime=<commit time>`,
+т.е. побайтово воспроизводим при том же дереве и том же ядре.
+
+## 2. Что и куда ставит `scripts/install.sh`
+
+| Файл дистрибутива | Куда | Права | Примечание |
 |---|---|---|---|
-| `packaging/v2rayn-core.service` | `/etc/systemd/system/v2rayn-core.service` | `0644 root:root` | W11 |
-| `packaging/sudoers.d/90-v2rayn-liberty` | `/etc/sudoers.d/90-v2rayn-liberty` | `0440 root:root` | W11 |
-| бинарник sing-box | `/opt/v2rayn-liberty/bin/sing_box/sing-box` (root-owned, исполняемый) | `0755 root:root` | W08/W11 |
-| конфиг ядра (пишет приложение) | `~/.local/share/v2rayN-Liberty/binConfigs/config.json` | пользователь | приложение |
+| `app/` | `/opt/v2rayn-liberty/app/` | `0755 root:root` | apphost `/opt/v2rayn-liberty/app/v2rayN` |
+| `bin/sing_box/` | `/opt/v2rayn-liberty/bin/sing_box/` | `0755 root:root` | путь из `ExecStart` unit-файла |
+| `tools/` | `/opt/v2rayn-liberty/tools/` | `0755 root:root` | MCP: `.../tools/v2rayn_mcp/server.py` |
+| `share/` | `/opt/v2rayn-liberty/share/` | `0755 root:root` | `srss/`, `sample/` |
+| `packaging/` | `/opt/v2rayn-liberty/packaging/` | `0644 root:root` | копия манифестов для аудита |
+| `packaging/v2rayn-core.service` | `/etc/systemd/system/v2rayn-core.service` | `0644 root:root` | **не включается и не запускается** |
+| `packaging/sudoers.d/90-v2rayn-liberty` | `/etc/sudoers.d/90-v2rayn-liberty` | `0440 root:root` | `visudo -cf` до и после установки |
+| — | `/usr/local/bin/v2rayn-ctl` | `0755 root:root` | обёртка `exec python3 /opt/v2rayn-liberty/tools/v2rayn-ctl` |
+| — | `~/.local/state/v2rayN-Liberty/install-state.json` | `0644 <user>` | манифест установки (версия, бэкап, пути) |
 
 Приложение **не** копирует ничего в `/etc`: оно только пишет конфиг и вызывает три
 разрешённые команды `systemctl`.
+
+Флаги: `--dry-run` (план, ничего не меняется, root не нужен), `--source DIR`
+(каталог дистрибутива), `--user NAME` (чей `~/.local/state`), `--root DIR`
+(DESTDIR-песочница: пути с префиксом, systemd не трогается). Без `--dry-run`/`--root`
+требуется root; иначе — понятный отказ с точной командой `sudo`.
+
+`install.sh` **не** выполняет `systemctl enable/start`: включение и запуск службы — W11/W12.
+Из системных действий — только `systemctl daemon-reload` (юнит становится виден systemd).
 
 ### Модель процессов (G-06)
 
@@ -27,11 +71,15 @@
   юнит не запускает второй процесс;
 * обычный (не-TUN) запуск ядра службой не управляется и работает как раньше.
 
+`install.sh` проверяет это формально: в unit должно быть **ровно одно** `ExecStart=`,
+и оно должно указывать на `/opt/v2rayn-liberty/bin/sing_box/sing-box`.
+
 ### Пользователь в юните и sudoers
 
-Сейчас зафиксирован пользователь `egsha` (`User=`/`Group=` и три строки sudoers).
+Зафиксирован пользователь `egsha` (`User=`/`Group=` и три строки sudoers).
 Для другого пользователя меняются обе строки в юните и имя в трёх строках sudoers —
-это одна строка в каждом файле, других мест нет.
+это одна строка в каждом файле, других мест нет. `install.sh --user NAME` выбирает
+только владельца `~/.local/state` (бэкапы); имя в unit/sudoers он не переписывает.
 
 ### Путь данных (G-04 — закрыт в W04-F)
 
@@ -48,8 +96,87 @@
 не пишет в него**: при первом старте с пустым новым каталогом он только пишет в лог и в
 `data-dir-notice.txt` сообщение о том, что данные не перенесены, и как импортировать явно
 (`v2rayN --import-from ~/.local/share/v2rayN`). Детали — `docs/reports/03b-data-dir.md`.
+`install.sh`/`uninstall.sh` этот каталог не создают, не чистят и не удаляют; `smoke.sh`
+проверяет, что в скриптах нет обращения к `local/share/v2rayN` без суффикса `-Liberty`.
 
-### SRS-манифест Liberty-«Auto» (G-12 → вход для W08)
+## 3. Бэкапы (S6)
+
+Перед установкой `install.sh` сохраняет всё, что перезапишет, в
+`~/.local/state/v2rayN-Liberty/backups/<timestamp>/` (владелец — пользователь из `--user`):
+
+```
+backups/<timestamp>/
+  files/etc/systemd/system/v2rayn-core.service   # если файл был
+  files/etc/sudoers.d/90-v2rayn-liberty          # если файл был
+  files/usr/local/bin/v2rayn-ctl                 # если файл был
+  opt-v2rayn-liberty/                            # если каталог был (перемещается целиком)
+```
+
+* Каталог бэкапа создаётся, только если было что сохранять; иначе `backupDir` пуст.
+* `install-state.json` хранит **`firstBackupDir`** — состояние ДО самой первой установки.
+  Повторные установки его не перезаписывают: иначе `uninstall` вернул бы предыдущую версию
+  приложения вместо исходных системных файлов. `backupDir` — бэкап последнего запуска.
+* Бэкапы не удаляются автоматически; `--purge` в `uninstall.sh` удаляет их вместе с
+  каталогом состояния (об этом печатается предупреждение).
+
+## 4. Идемпотентность и сбой на середине
+
+* **Повторный запуск** даёт то же содержимое установленных путей (файлы перезаписываются,
+  `install-state.json` обновляется). Новый бэкап при повторной установке создаётся только
+  для реально существующих файлов; `firstBackupDir` сохраняется.
+* **Сбой на середине** (ошибка копирования, `visudo -cf`, запись unit и т.п.) обрабатывается
+  `trap ERR`: установленные в этом запуске файлы удаляются, перезаписанные — восстанавливаются
+  из бэкапа, перемещённый каталог `/opt/v2rayn-liberty` возвращается на место, выполняется
+  `systemctl daemon-reload`. Скрипт завершается с ненулевым кодом, бэкап сохраняется.
+* Откат проверяется в песочнице (`--root`) предохранителем
+  `V2RAYN_INSTALL_FAIL_AT=after-app|after-unit|after-sudoers|after-cli`; предохранитель
+  действует **только** с `--root` и на реальную установку не влияет.
+
+## 5. `scripts/uninstall.sh`
+
+Удаляет ровно пути, которые создаёт `install.sh`:
+
+```
+/opt/v2rayn-liberty
+/etc/systemd/system/v2rayn-core.service
+/etc/sudoers.d/90-v2rayn-liberty
+/usr/local/bin/v2rayn-ctl
+~/.local/state/v2rayN-Liberty/install-state.json
+```
+
+и восстанавливает перезаписанные файлы из `firstBackupDir` (или `--backup DIR`). Если бэкапа
+нет (до установки файлов не было) — пути просто удаляются. Перед удалением unit-файла служба
+останавливается и выключается (`systemctl disable --now v2rayn-core.service`), если была
+включена; `--keep-service` это отключает. `daemon-reload` выполняется после.
+
+**Не трогает:**
+
+* `~/.local/share/v2rayN-Liberty` (данные приложения) — только с явным `--purge` (и `--yes`
+  в неинтерактивном режиме);
+* `~/.local/state/v2rayN-Liberty` (control.json, токены, бэкапы) — только с `--purge`;
+* `~/.local/share/v2rayN` — каталог AUR-клиента v2rayN 7.25.6;
+* Happ / Hiddify — их файлы, юниты и автозапуск;
+* kill-switch — в Liberty его нет, скрипты не управляют firewall.
+
+Защита от опечаток: скрипт удаляет каталоги данных/состояния, только если путь оканчивается
+на `/v2rayN-Liberty`; иначе — отказ.
+
+## 6. `scripts/smoke.sh`
+
+Проверки, не меняющие сеть: синтаксис скриптов (`bash -n`), наличие файлов `packaging/`,
+`systemd-analyze verify` на копии unit (с `ExecStart=/usr/bin/true`, чтобы отсутствие ядра
+не считалось ошибкой), разбор capability через `SYSTEMD_LOG_LEVEL=debug`, `visudo -cf` и
+структура sudoers (3 × NOPASSWD, без `|`, без `is-active/status`), `v2rayn-ctl --help`,
+`python3 -m unittest` в `tools/`, наличие `dist/*.tar.gz` и `sha256sum -c dist/SHA256SUMS`,
+состав архива, распаковка + внутренний `SHA256SUMS` + `ldd` apphost, `install.sh --dry-run`
+и `uninstall.sh --dry-run`, статические проверки безопасности. Если приложение установлено
+(или задан `--root DIR`) — проверяются установленные файлы, unit и sudoers.
+
+Скрипт печатает таблицу проверок и итог `pass/fail/skip`; код возврата 0 — провалов нет,
+1 — есть `FAIL` (`SKIP` провалом не считается). Запускается и из репозитория
+(`repo/scripts/smoke.sh`), и из распакованного архива (`<dist>/scripts/smoke.sh`).
+
+## 7. SRS-манифест Liberty-«Auto» (G-12 → G-07)
 
 `packaging/srs-manifest.json` фиксирует **ровно те** rule-set-файлы, которые нужны встроенному
 routing-профилю `Liberty-Auto` (шаблон — `v2rayN/ServiceLib/Sample/custom_routing_liberty.json`):
@@ -59,13 +186,13 @@ routing-профилю `Liberty-Auto` (шаблон — `v2rayN/ServiceLib/Sampl
 а если файла нет — подставляет remote-URL из `Global.SingboxRulesetUrl`
 (`2dust/sing-box-rules`, `ServiceLib/Global.cs:9`).
 
-W08 вендорит **ровно этот список** и не добавляет лишних файлов. **Проверить HTTP при сборке W08**:
-в G-12 сеть машины не трогалась, доступность имён (особенно `geosite-private.srs`) не подтверждена.
-Согласованность манифеста с шаблоном закреплена тестом
+Дистрибутив содержит пустой `share/srss/`; G-07 вендорит **ровно этот список** в
+`repo/packaging/srss/`, откуда `build-dist.sh` копирует файлы в архив и учитывает их в
+контрольных суммах. Согласованность манифеста с шаблоном закреплена тестом
 `SrsManifest_ListsExactlyTheRuleSetsOfTheTemplate`
 (`ServiceLib.Tests/CoreConfig/Singbox/LibertyRoutingGenerationTests.cs`).
 
-## 2. Smoke-check без установки (обязателен перед W11)
+## 8. Smoke-check без установки (обязателен перед W11)
 
 ```bash
 cd ~/Symphony/dev/v2rayn-liberty/repo
@@ -74,25 +201,30 @@ cd ~/Symphony/dev/v2rayn-liberty/repo
 visudo -cf packaging/sudoers.d/90-v2rayn-liberty
 # ожидаемо: "packaging/sudoers.d/90-v2rayn-liberty: parsed OK", rc=0
 
-# 2. Синтаксис юнита (файл НЕ устанавливается)
-systemd-analyze verify packaging/v2rayn-core.service
-# ожидаемо: единственная жалоба — отсутствующий /opt/v2rayn-liberty/bin/sing_box/sing-box
-# (бинарь ставится на W08/W11); ошибок синтаксиса нет
+# 2. Синтаксис юнита: копия с ExecStart=/usr/bin/true (ядра ещё нет — это не ошибка синтаксиса)
+tmp=$(mktemp --suffix=.service)
+sed -e 's|^ExecStart=.*|ExecStart=/usr/bin/true|' -e 's|^WorkingDirectory=.*|WorkingDirectory=/tmp|' \
+    packaging/v2rayn-core.service > "$tmp"
+systemd-analyze verify "$tmp"; echo "rc=$?"      # ожидаемо rc=0
+rm -f "$tmp"
 
 # 3. Правило содержит ровно три команды и ни одной альтернации
 grep -c 'NOPASSWD' packaging/sudoers.d/90-v2rayn-liberty                  # 3
-grep -v '^#' packaging/sudoers.d/90-v2rayn-liberty | grep -n '|'          # пусто (в комментариях объяснение есть)
+grep -v '^#' packaging/sudoers.d/90-v2rayn-liberty | grep -n '|'          # пусто
 grep -v '^#' packaging/sudoers.d/90-v2rayn-liberty | grep -n 'is-active\|status'  # пусто
 
-# 4. Имена capability реально разобраны (systemd-analyze verify опечатки НЕ ловит, см. §6)
+# 4. Имена capability реально разобраны (systemd-analyze verify опечатки НЕ ловит)
 tmp=$(mktemp --suffix=.service)
 cp packaging/v2rayn-core.service "$tmp"
-sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/true|; s|^WorkingDirectory=.*|WorkingDirectory=/home/egsha|; s|^Type=.*|Type=nonsense|' "$tmp"
+sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/true|; s|^WorkingDirectory=.*|WorkingDirectory=/tmp|; s|^Type=.*|Type=nonsense|' "$tmp"
 SYSTEMD_LOG_LEVEL=debug systemd-analyze verify "$tmp" 2>&1 | grep -e 'CapabilityBoundingSet:' -e 'AmbientCapabilities:' -e 'Failed to parse capability'
 # ожидаемо:  CapabilityBoundingSet: cap_net_admin cap_net_raw
 #            AmbientCapabilities: cap_net_admin cap_net_raw
 #            и ни одной строки "Failed to parse capability"
 rm -f "$tmp"
+
+# 5. Всё вышеперечисленное и пакет целиком — одной командой
+scripts/smoke.sh
 ```
 
 `visudo -cf` проверяет **только синтаксис**. Запись вида
@@ -101,39 +233,50 @@ rm -f "$tmp"
 (`man sudoers`, «Command specifications»). Поэтому в файле три полные команды, и это
 закреплено юнит-тестом `CoreServiceSpecTests.SudoersFile_ContainsExactlyThreeExactCommands`.
 
-## 3. Проверка после установки (W11)
+## 9. Проверка после установки (W11)
 
 ```bash
-# 3.1. Юнит виден systemd
+# 9.1. Юнит виден systemd
 sudo systemctl daemon-reload
 systemctl is-enabled v2rayn-core.service
 systemctl status v2rayn-core.service --no-pager
 
-# 3.2. NOPASSWD работает функционально (а не «sudo -n -l», который врёт из-за живого timestamp)
+# 9.2. NOPASSWD работает функционально (а не «sudo -n -l», который врёт из-за живого timestamp)
 sudo -n /usr/bin/systemctl stop v2rayn-core.service    # не должен спросить пароль
 sudo -n /usr/bin/systemctl start v2rayn-core.service    # не должен спросить пароль
 
-# 3.3. Приложение не запрашивает пароль
+# 9.3. Приложение не запрашивает пароль
 #     включить TUN в v2rayN-Liberty -> в логе нет "sudo -S", в журнале:
 journalctl -u v2rayn-core.service -n 50 --no-pager
+
+# 9.4. Пакет после установки (файлы, unit, sudoers, CLI)
+/opt/v2rayn-liberty/scripts/smoke.sh
 ```
 
 `sudo -n -l` как приёмочный тест **не годится**: на этой машине он вернул 0 из-за живого
 sudo-timestamp и ничего не доказывает (см. `docs/design-review.md` §2.1).
 
-## 4. Откат (W11)
+## 10. Откат
 
 ```bash
+# Штатно: удалить пакет, восстановить перезаписанные файлы, данные сохранить
+sudo scripts/uninstall.sh
+
+# Полное удаление вместе с данными и состоянием (бэкапы тоже удаляются)
+sudo scripts/uninstall.sh --purge --yes
+
+# Ручной откат (если скрипт недоступен)
 sudo rm -f /etc/sudoers.d/90-v2rayn-liberty
 sudo systemctl disable --now v2rayn-core.service
 sudo rm -f /etc/systemd/system/v2rayn-core.service
 sudo systemctl daemon-reload
+sudo rm -rf /opt/v2rayn-liberty /usr/local/bin/v2rayn-ctl
 ```
 
 После отката TUN в приложении выключается с подсказкой «требуется служба» — тихого
 запроса пароля нет.
 
-## 5. Платформы
+## 11. Платформы
 
 * **Linux** — полный путь R1: TUN поднимает `v2rayn-core.service`, пароль не запрашивается.
 * **Windows** — служба не используется; остаётся прежний admin-путь (перезапуск приложения
@@ -142,7 +285,7 @@ sudo systemctl daemon-reload
   отключается с понятным сообщением («поддерживается только на Linux»), пароль не
   запрашивается. Это осознанная деградация личного Linux-форка (решение R-03, guardrail «в»).
 
-## 6. Почему `User=egsha`: спайк capabilities (W04-S, 06.12.2026)
+## 12. Почему `User=egsha`: спайк capabilities (W04-S, 06.12.2026)
 
 **Решение: `User=egsha` + `AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW`, не `User=root`.**
 Проверено в приватном network namespace (host-сеть не затрагивалась; протокол и сырые логи —
@@ -192,17 +335,18 @@ $ SYSTEMD_LOG_LEVEL=debug systemd-analyze verify <копия>.service
   на живой сети, только окно обслуживания W11. В приватном netns маршрутизировать нечего.
 * ICMP-путь через TUN в host netns — не проверялся (W11).
 * Совместимость с `happd.service`/`HiddifyAdminBG.service` за default route (G-03) — W11/W12.
-* Служба целиком не запускалась: бинаря по пути `ExecStart` ещё нет (ставится на W08/W11).
+* Служба целиком не запускалась: бинарь по пути `ExecStart` появляется только после установки.
 * `auto_redirect` (nftables) не проверялся — в целевом профиле не включён; при включении проверять
   на W11 вместе с `auto_route`.
 
-## 7. Границы этапа
+## 13. Границы этапа W08
 
-* На W04/W04-S в `/etc`, systemd и sudoers **ничего не устанавливалось**.
-* Сеть машины не менялась, TUN на хосте не поднимался: все привилегированные пробы — в приватном
-  netns (`unshare -r -n`), созданные там устройства исчезали вместе с namespace;
-  `ip -br a` до/после совпал, `curl -o /dev/null -w '%{http_code}' https://api.ipify.org` — `200` до и после.
-* Открытые вопросы к W11: поведение `auto_route`/`strict_route` в **host**-netns с этими capability
-  (если не хватает — `User=root` одной строкой) и подтверждение `systemctl show v2rayn-core.service
-  -p AmbientCapabilities`; закрытие G-04 (путь данных); выключение конкурирующих
+* В `/etc`, systemd и sudoers **ничего не устанавливалось**: проверялись `--dry-run`,
+  DESTDIR-песочница (`--root`) и статические проверки; `git status` чистый, `/opt` и `/etc`
+  не изменялись (подтверждено командами в `docs/reports/07-package.md`).
+* Сеть машины не менялась, TUN на хосте не поднимался, kill-switch не трогался,
+  Happ/Hiddify не затрагивались.
+* Открытые вопросы к W11: поведение `auto_route`/`strict_route` в **host**-netns с этими
+  capability (если не хватает — `User=root` одной строкой), подтверждение
+  `systemctl show v2rayn-core.service -p AmbientCapabilities`, выключение конкурирующих
   `happd.service`/`HiddifyAdminBG.service` (G-03).
