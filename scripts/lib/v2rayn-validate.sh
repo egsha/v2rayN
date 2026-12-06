@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# =============================================================================
+# v2rayn-validate.sh — структурные проверки файлов, которые root ставит в /etc.
+#
+# Закрывает A-01 (critical) и A-05 (high) аудита W09: root-инсталлятор обязан
+# проверять СОДЕРЖИМОЕ sudoers/unit, а не только `visudo -cf` (синтаксис) и число
+# `ExecStart=`. Подключается из install.sh и uninstall.sh (оба лежат в scripts/,
+# библиотека — scripts/lib/), ничего не меняет: только читает файлы.
+#
+# Смысл: подменённый пользователем `packaging/sudoers.d/*` с лишней строкой
+#   egsha ALL=(ALL) NOPASSWD: ALL
+# синтаксически валиден и раньше устанавливался от root с rc=0. Теперь правило
+# сверяется построчно с эталоном (R-01: ровно три команды), а unit — с allowlist
+# ключей и значений (ровно два capability, User=<TARGET_USER>, один ExecStart).
+#
+# Экспорт: V2RAYN_UNIT_KEYS — разрешённые ключи [Service] (A-01(2), A-18).
+# =============================================================================
+
+# shellcheck disable=SC2034
+V2RAYN_UNIT_KEYS=(
+    Type User Group WorkingDirectory ExecStart
+    AmbientCapabilities CapabilityBoundingSet NoNewPrivileges
+    Restart RestartSec LimitNOFILE
+    ProtectSystem ProtectHome ProtectKernelTunables ProtectControlGroups
+    PrivateTmp RestrictAddressFamilies SystemCallFilter ReadWritePaths UMask
+)
+# shellcheck disable=SC2034
+V2RAYN_UNIT_KEYS_UNIT=(Description After Wants Requires Documentation)
+# shellcheck disable=SC2034
+V2RAYN_UNIT_KEYS_INSTALL=(WantedBy RequiredBy)
+
+# v2_trim STRING → строка без ведущих/хвостовых пробелов
+v2_trim() {
+    local s=${1-}
+    s=${s#"${s%%[![:space:]]*}"}
+    s=${s%"${s##*[![:space:]]}"}
+    printf '%s' "$s"
+}
+
+# v2_unit_section FILE → печатает пары "Section<TAB>Key=Value" (без комментариев).
+v2_unit_section() {
+    local file=$1 line section=""
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=$(v2_trim "$line")
+        [[ -z $line || ${line:0:1} == '#' || ${line:0:1} == ';' ]] && continue
+        if [[ $line == '['*']' ]]; then
+            section=${line#\[}
+            section=${section%\]}
+            continue
+        fi
+        printf '%s\t%s\n' "$section" "$line"
+    done <"$file"
+}
+
+# validate_sudoers_file FILE USER
+#   Эталон R-01 — ровно три строки (порядок фиксирован), без `|`, без wildcard,
+#   без ALL в командном поле. Комментарии и пустые строки допустимы.
+validate_sudoers_file() {
+    local file=$1 user=$2 line i
+    local -a rules=() expected=()
+    if [[ ! -f $file ]]; then
+        printf 'sudoers: нет файла %s\n' "$file" >&2
+        return 1
+    fi
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=$(v2_trim "$line")
+        [[ -z $line || ${line:0:1} == '#' ]] && continue
+        rules+=("$line")
+    done <"$file"
+    for verb in start stop restart; do
+        expected+=("$user ALL=(root) NOPASSWD: /usr/bin/systemctl $verb v2rayn-core.service")
+    done
+    if ((${#rules[@]} != 3)); then
+        printf 'sudoers: ожидалось ровно 3 правила (R-01), найдено %s:\n' "${#rules[@]}" >&2
+        printf '  %s\n' "${rules[@]}" >&2
+        return 1
+    fi
+    for i in 0 1 2; do
+        if [[ ${rules[$i]} != "${expected[$i]}" ]]; then
+            printf 'sudoers: правило %s не совпадает с эталоном:\n  файл:   %s\n  эталон: %s\n' \
+                "$((i + 1))" "${rules[$i]}" "${expected[$i]}" >&2
+            return 1
+        fi
+    done
+    return 0
+}
+
+# validate_unit_file FILE USER GROUP APP_DIR
+#   Allowlist ключей + точные значения критичных: ровно один ExecStart на
+#   $APP_DIR/bin/sing_box/sing-box, User/Group — целевой пользователь (НЕ root),
+#   NoNewPrivileges=yes, ровно две capabilities. Любой незнакомый ключ
+#   (ExecStartPre/EnvironmentFile/DynamicUser/...) отвергается: unit ставит root.
+validate_unit_file() {
+    local file=$1 user=$2 group=$3 app_dir=$4
+    local line section kv key value allowed
+    local n_exec=0 n_user=0 n_group=0 n_nnp=0 n_ambient=0 n_bounding=0 n_type=0
+    local -A seen=()
+
+    if [[ ! -f $file ]]; then
+        printf 'unit: нет файла %s\n' "$file" >&2
+        return 1
+    fi
+    [[ $user != root ]] || { printf 'unit: TARGET_USER не может быть root\n' >&2; return 1; }
+
+    while IFS=$'\t' read -r section kv; do
+        [[ -n $kv ]] || continue
+        if [[ $kv != *=* ]]; then
+            printf 'unit: строка не в формате Key=Value: %s\n' "$kv" >&2
+            return 1
+        fi
+        key=$(v2_trim "${kv%%=*}")
+        value=$(v2_trim "${kv#*=}")
+        case $section in
+            Unit)    allowed=" ${V2RAYN_UNIT_KEYS_UNIT[*]} " ;;
+            Install) allowed=" ${V2RAYN_UNIT_KEYS_INSTALL[*]} " ;;
+            Service) allowed=" ${V2RAYN_UNIT_KEYS[*]} " ;;
+            *)
+                printf 'unit: ключ %s вне известных секций (секция: %s)\n' "$key" "${section:-нет}" >&2
+                return 1
+                ;;
+        esac
+        case $allowed in
+            *" $key "*) ;;
+            *)
+                printf 'unit: недопустимый ключ %s в [%s] — вне allowlist (A-01)\n' "$key" "$section" >&2
+                return 1
+                ;;
+        esac
+        [[ $section == Service ]] || continue
+        seen["$key"]=$((${seen[$key]:-0} + 1))
+        case $key in
+            Type)
+                n_type=$((n_type + 1))
+                [[ $value == simple ]] || { printf 'unit: Type=%s, ожидалось simple\n' "$value" >&2; return 1; }
+                ;;
+            User)
+                n_user=$((n_user + 1))
+                [[ $value != root ]] || { printf 'unit: User=root запрещён (A-03): служба TUN работает под %s\n' "$user" >&2; return 1; }
+                [[ $value == "$user" ]] || { printf 'unit: User=%s, ожидалось %s\n' "$value" "$user" >&2; return 1; }
+                ;;
+            Group)
+                n_group=$((n_group + 1))
+                [[ $value == "$group" ]] || { printf 'unit: Group=%s, ожидалось %s\n' "$value" "$group" >&2; return 1; }
+                ;;
+            NoNewPrivileges)
+                n_nnp=$((n_nnp + 1))
+                [[ $value == yes ]] || { printf 'unit: NoNewPrivileges=%s, ожидалось yes\n' "$value" >&2; return 1; }
+                ;;
+            AmbientCapabilities)
+                n_ambient=$((n_ambient + 1))
+                [[ $value == 'CAP_NET_ADMIN CAP_NET_RAW' ]] \
+                    || { printf 'unit: AmbientCapabilities="%s", ожидалось ровно "CAP_NET_ADMIN CAP_NET_RAW"\n' "$value" >&2; return 1; }
+                ;;
+            CapabilityBoundingSet)
+                n_bounding=$((n_bounding + 1))
+                [[ $value == 'CAP_NET_ADMIN CAP_NET_RAW' ]] \
+                    || { printf 'unit: CapabilityBoundingSet="%s", ожидалось ровно "CAP_NET_ADMIN CAP_NET_RAW"\n' "$value" >&2; return 1; }
+                ;;
+            ExecStart)
+                n_exec=$((n_exec + 1))
+                [[ $value == "$app_dir/bin/sing_box/sing-box "* ]] \
+                    || { printf 'unit: ExecStart=%s — не %s/bin/sing_box/sing-box (R-02)\n' "$value" "$app_dir" >&2; return 1; }
+                [[ $value == *'-c %h/.local/share/v2rayN-Liberty/binConfigs/config.json'* ]] \
+                    || { printf 'unit: ExecStart не читает config.json приложения: %s\n' "$value" >&2; return 1; }
+                ;;
+            WorkingDirectory)
+                [[ $value == *'/.local/share/v2rayN-Liberty/binConfigs' ]] \
+                    || { printf 'unit: WorkingDirectory=%s — не каталог binConfigs приложения\n' "$value" >&2; return 1; }
+                ;;
+        esac
+        if ((${seen[$key]} > 1)); then
+            printf 'unit: ключ %s задан дважды — неоднозначный unit\n' "$key" >&2
+            return 1
+        fi
+    done < <(v2_unit_section "$file")
+
+    ((n_exec == 1)) || { printf 'unit: ровно один ExecStart (R-02), найдено %s\n' "$n_exec" >&2; return 1; }
+    ((n_user == 1)) || { printf 'unit: ровно один User=, найдено %s\n' "$n_user" >&2; return 1; }
+    ((n_group == 1)) || { printf 'unit: ровно один Group=, найдено %s\n' "$n_group" >&2; return 1; }
+    ((n_nnp == 1)) || { printf 'unit: ровно один NoNewPrivileges=yes, найдено %s\n' "$n_nnp" >&2; return 1; }
+    ((n_ambient == 1)) || { printf 'unit: ровно один AmbientCapabilities=, найдено %s\n' "$n_ambient" >&2; return 1; }
+    ((n_bounding == 1)) || { printf 'unit: ровно один CapabilityBoundingSet=, найдено %s\n' "$n_bounding" >&2; return 1; }
+    ((n_type == 1)) || { printf 'unit: ровно один Type=simple, найдено %s\n' "$n_type" >&2; return 1; }
+    return 0
+}
+
+# srs_name_ok NAME → имя файла rule-set'а из install-state.json безопасно для rm -f
+srs_name_ok() {
+    [[ ${1-} =~ ^[A-Za-z0-9._-]+\.srs$ ]]
+}

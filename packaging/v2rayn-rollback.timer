@@ -1,0 +1,13 @@
+[Unit]
+Description=v2rayN-Liberty: таймер отложенного отката деплоя (S2/R-05, A-04)
+Documentation=file:/opt/v2rayn-liberty/packaging/README.md
+
+[Timer]
+# Окно подтверждения по умолчанию. Для произвольного N деплой использует
+# `systemd-run --on-active=Nmin --unit=v2rayn-rollback` (см. scripts/rollback.sh arm).
+OnActiveSec=10min
+AccuracySec=1s
+Unit=v2rayn-rollback.service
+
+[Install]
+WantedBy=timers.target

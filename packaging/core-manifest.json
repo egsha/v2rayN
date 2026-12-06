@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "purpose": "A-16 (аудит W09): провенанс TUN-ядра sing-box. scripts/build-dist.sh обязан сверять байты каталога ядра с этим манифестом и падать при расхождении — иначе подмена/обновление локального каталога AUR-клиента уезжает в дистрибутив, а внутренний SHA256SUMS фиксирует уже скопированный байт.",
+  "core": "sing-box",
+  "version": "1.14.8",
+  "versionLine": "sing-box version 1.14.8",
+  "platform": "linux-amd64",
+  "flavour": "with cronet (libcronet.so рядом с бинарём — так ядро ставит AUR-клиент v2rayN)",
+  "observedAt": "2026-12-07",
+  "observedSource": "~/.local/share/v2rayN/bin/sing_box (каталог ядра AUR-клиента v2rayN 7.25.6)",
+  "upstreamVerification": "pending-W11: байтовое соответствие официальному релизу sing-box 1.14.8 с cronet не сверялось (URL конкретной сборки не фиксируется AUR-пакетом). До сверки якорем служит sha256 ниже: любое изменение каталога ядра ломает сборку и требует осознанного обновления манифеста.",
+  "files": [
+    {
+      "path": "sing-box",
+      "size": 82010341,
+      "sha256": "f2cee371635fc99156d6c86258d9edad03caa36091f62c96eef9817aa7aad48c"
+    },
+    {
+      "path": "libcronet.so",
+      "size": 12386536,
+      "sha256": "fcc7c263c15e4276a315dc094f584f8737874387d06830fd9c29e3acf7a44aa9"
+    }
+  ]
+}

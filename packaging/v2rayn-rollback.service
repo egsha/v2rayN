@@ -1,0 +1,13 @@
+[Unit]
+Description=v2rayN-Liberty: отложенный откат деплоя (S2/R-05, A-04)
+Documentation=file:/opt/v2rayn-liberty/packaging/README.md
+# Юнит запускается таймером v2rayn-rollback.timer (или systemd-run --on-active=…).
+# Если точка отката не взведена (`scripts/rollback.sh arm`), запуск ничего не делает.
+
+[Service]
+Type=oneshot
+# Откат возвращает /etc/systemd/system и /etc/sudoers.d из точки, снятой `arm`,
+# поэтому служба работает от root. Точка лежит в /var/lib/v2rayn-liberty/deploy
+# (root:root 0700) — непривилегированный пользователь не может её подменить.
+ExecStart=/opt/v2rayn-liberty/scripts/rollback.sh run
+TimeoutStartSec=120
