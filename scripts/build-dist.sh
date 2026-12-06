@@ -154,7 +154,10 @@ done
 printf '%s\n' "$VERSION" > "$STAGE/VERSION"
 COMMIT=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)
 COMMIT_DATE=$(git -C "$REPO" log -1 --format=%cI 2>/dev/null || echo unknown)
-BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# Время сборки берётся из SOURCE_DATE_EPOCH, иначе — время коммита: иначе BUILD-INFO
+# менялся бы от сборки к сборке и архив переставал быть побайтово воспроизводимым.
+BUILD_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$REPO" log -1 --format=%ct 2>/dev/null || date +%s)}
+BUILT_AT=$(date -u -d "@$BUILD_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 DOTNET_VERSION=$(dotnet --version 2>/dev/null || echo unknown)
 {
     printf 'version: %s\n' "$VERSION"
@@ -162,6 +165,7 @@ DOTNET_VERSION=$(dotnet --version 2>/dev/null || echo unknown)
     printf 'commit: %s\n' "$COMMIT"
     printf 'commit_date: %s\n' "$COMMIT_DATE"
     printf 'built_at: %s\n' "$BUILT_AT"
+    printf 'built_at_source: %s\n' "${SOURCE_DATE_EPOCH:+SOURCE_DATE_EPOCH}"
     printf 'builder: %s@%s\n' "$(id -un)" "$(hostname)"
     printf 'dotnet: %s\n' "$DOTNET_VERSION"
     printf 'core: %s\n' "$CORE_VERSION"
@@ -180,7 +184,7 @@ INNER_COUNT=$(wc -l < "$STAGE/SHA256SUMS")
 # --- 5. Архив ---------------------------------------------------------------
 mkdir -p "$OUT_DIR"
 TARBALL="$OUT_DIR/v2rayn-liberty-$VERSION-linux-x64.tar.gz"
-EPOCH=$(git -C "$REPO" log -1 --format=%ct 2>/dev/null || date +%s)
+EPOCH=$BUILD_EPOCH
 rm -f "$TARBALL"
 log "tar: $TARBALL"
 tar -C "$STAGE_ROOT" \
