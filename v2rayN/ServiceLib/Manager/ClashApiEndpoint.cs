@@ -98,10 +98,6 @@ public static class ClashApiEndpoint
         return request;
     }
 
-    /// <summary>Проставить заголовок авторизации на уже созданный запрос (совместимость с <c>HttpClient</c>).</summary>
-    public static void ApplyAuthorization(HttpRequestMessage request)
-        => request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Secret);
-
     /// <summary>
     ///     Записать/обновить дескриптор. Идемпотентно: файл перезаписывается только при изменении
     ///     адреса, секрета или pid (status опрашивается часто, лишние записи не нужны).
