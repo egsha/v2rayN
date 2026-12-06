@@ -181,6 +181,7 @@
                     Margin="{StaticResource Margin4}"
                     VerticalAlignment="Center"
                     PlaceholderText="{x:Static resx:ResUI.SubUrlTips}"
+                    ToolTip.Tip="{x:Static resx:ResUI.LvUserAgentTip}"
                     TextWrapping="Wrap" />
 
                 <TextBlock
@@ -305,6 +306,20 @@
                     Margin="{StaticResource Margin4}"
                     VerticalAlignment="Center"
                     TextWrapping="Wrap" />
+
+                <TextBlock
+                    Grid.Row="16"
+                    Grid.Column="0"
+                    Margin="{StaticResource Margin4}"
+                    VerticalAlignment="Center"
+                    Text="{x:Static resx:ResUI.LvSplitOutbounds}" />
+                <CheckBox
+                    x:Name="togSplitOutbounds"
+                    Grid.Row="16"
+                    Grid.Column="1"
+                    Margin="{StaticResource Margin4}"
+                    VerticalAlignment="Center"
+                    ToolTip.Tip="{x:Static resx:ResUI.LvSplitOutboundsTip}" />
             </Grid>
         </ScrollViewer>
     </DockPanel>

@@ -808,6 +808,33 @@ namespace ServiceLib.Resx {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Liberty: set sing-box/1.12.0 to get the sing-box subscription format..
+        /// </summary>
+        public static string LvUserAgentTip {
+            get {
+                return ResourceManager.GetString("LvUserAgentTip", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to Split into nodes.
+        /// </summary>
+        public static string LvSplitOutbounds {
+            get {
+                return ResourceManager.GetString("LvSplitOutbounds", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Looks up a localized string similar to sing-box subscription: import every outbound as a separate node.
+        /// </summary>
+        public static string LvSplitOutboundsTip {
+            get {
+                return ResourceManager.GetString("LvSplitOutboundsTip", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   查找类似 WebDAV Check 的本地化字符串。
         /// </summary>
         public static string LvWebDavCheck {

@@ -567,6 +567,15 @@
   <data name="LvUserAgent" xml:space="preserve">
     <value>User Agent</value>
   </data>
+  <data name="LvUserAgentTip" xml:space="preserve">
+    <value>Liberty: set sing-box/1.12.0 to get the sing-box subscription format. The provider switches the format by User-Agent, the ?format= parameter is ignored.</value>
+  </data>
+  <data name="LvSplitOutbounds" xml:space="preserve">
+    <value>Split into nodes</value>
+  </data>
+  <data name="LvSplitOutboundsTip" xml:space="preserve">
+    <value>sing-box subscription: import every outbound as a separate node instead of one custom config. Required for TUN, Liberty Auto routing, speed tests and hot-switch. If nothing can be split, the full custom config is kept.</value>
+  </data>
   <data name="TbCancel" xml:space="preserve">
     <value>Cancel</value>
   </data>

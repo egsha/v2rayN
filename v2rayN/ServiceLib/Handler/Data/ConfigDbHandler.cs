@@ -1221,8 +1221,12 @@ public static class ConfigDbHandler
     /// </summary>
     /// <param name="config">Current configuration</param>
     /// <param name="subItem">Sub-item for grouping</param>
+    /// <param name="coreType">
+    ///     Явное ядро группы (E3/P4). <c>null</c> — вывести из узлов подписки
+    ///     (<see cref="ResolveGroupCoreType" />), как для ручного действия в UI.
+    /// </param>
     /// <returns>Result object with success state and data</returns>
-    public static async Task<RetResult> AddGroupAllServer(SubItem? subItem)
+    public static async Task<RetResult> AddGroupAllServer(SubItem? subItem, ECoreType? coreType = null)
     {
         var result = new RetResult();
 
@@ -1234,11 +1238,14 @@ public static class ConfigDbHandler
         }
 
         var indexId = Utils.GetGuid(false);
-        var remark = $"{subItem.Remarks} - {ResUI.TbConfigTypePolicyGroup}";
+        var remark = BuildPolicyGroupRemark(subItem!.Remarks);
         var profile = new ProfileItem
         {
             IndexId = indexId,
-            CoreType = ECoreType.Xray,
+            // E3/P4: ядро группы — ядро её узлов. Для Liberty-подписки, разобранной на
+            // outbound-профили, это sing_box: с Xray-группой не собрать ни tun, ни routing, ни clash_api.
+            // Явное значение нужно там, где в БД ещё лежат прежние (другие) узлы подписки.
+            CoreType = coreType ?? await ResolveGroupCoreTypeAsync(subId),
             ConfigType = EConfigType.PolicyGroup,
             Remarks = remark,
             IsSub = false
@@ -1303,26 +1310,13 @@ public static class ConfigDbHandler
         {
             var indexId = Utils.GetGuid(false);
             var remark = $"{subItem.Remarks} - {ResUI.TbConfigTypePolicyGroup} - {regionFilter.Key}";
-            var profile = new ProfileItem
-            {
-                IndexId = indexId,
-                CoreType = ECoreType.Xray,
-                ConfigType = EConfigType.PolicyGroup,
-                Remarks = remark,
-                IsSub = false
-            };
-            if (!subId.IsNullOrEmpty())
-            {
-                profile.Subid = subId;
-            }
             var extraItem = new ProtocolExtraItem
             {
                 MultipleLoad = EMultipleLoad.LeastPing,
-                GroupType = profile.ConfigType.ToString(),
+                GroupType = nameof(EConfigType.PolicyGroup),
                 SubChildItems = subId,
                 Filter = CombineWithDefaultAllFilter(regionFilter.Value),
             };
-            profile.SetProtocolExtra(extraItem);
 
             var matchedChildProfiles = childProfiles?.Where(p =>
                     p != null &&
@@ -1336,6 +1330,21 @@ public static class ConfigDbHandler
                 continue;
             }
 
+            var profile = new ProfileItem
+            {
+                IndexId = indexId,
+                // E3/P4: ядро региональной группы — ядро отобранных ею узлов (см. AddGroupAllServer).
+                CoreType = ResolveGroupCoreType(matchedChildProfiles),
+                ConfigType = EConfigType.PolicyGroup,
+                Remarks = remark,
+                IsSub = false
+            };
+            if (!subId.IsNullOrEmpty())
+            {
+                profile.Subid = subId;
+            }
+            profile.SetProtocolExtra(extraItem);
+
             var ret = await AddServerCommon(profile, true);
             if (ret == 0)
             {
@@ -1345,6 +1354,79 @@ public static class ConfigDbHandler
         result.Success = indexIdList.Count > 0;
         result.Data = indexIdList;
         return result;
+    }
+
+    /// <summary>
+    ///     E3/P4: единое имя группы «все узлы подписки» — по нему группа находится при повторном
+    ///     обновлении подписки, поэтому имя не должно зависеть от вызывающего места.
+    /// </summary>
+    private static string BuildPolicyGroupRemark(string? subRemarks)
+    {
+        return $"{subRemarks} - {ResUI.TbConfigTypePolicyGroup}";
+    }
+
+    private static async Task<ECoreType> ResolveGroupCoreTypeAsync(string subId)
+    {
+        var children = await ConfigDbQuery.ProfileItems(subId);
+        return ResolveGroupCoreType(children);
+    }
+
+    /// <summary>
+    ///     E3/P4: ядро PolicyGroup — ядро её узлов, а не жёсткий Xray.
+    ///     Liberty-подписка, разобранная на outbound-профили (<see cref="SubItem.SplitOutbounds" />),
+    ///     состоит из sing_box-узлов: Xray-группа над ними не даёт ни tun, ни routing, ни clash_api,
+    ///     и preflight W11 («активный профиль имеет <c>CoreType=sing_box</c>») её отвергнет.
+    ///     Смешанная или пустая подписка сохраняет прежнее поведение (Xray).
+    /// </summary>
+    private static ECoreType ResolveGroupCoreType(IEnumerable<ProfileItem>? children)
+    {
+        var coreTypes = (children ?? [])
+            .Where(p => p is not null && p.IsValid() && !p.ConfigType.IsGroupType())
+            .Select(p => p.CoreType)
+            .Where(t => t is not null)
+            .Select(t => t!.Value)
+            .Distinct()
+            .ToList();
+
+        return coreTypes.Count == 1 ? coreTypes[0] : ECoreType.Xray;
+    }
+
+    /// <summary>
+    ///     E3/P4: после импорта sing-box-выдачи на outbound-профили группа «все узлы» нужна как
+    ///     рабочий активный профиль: только группа даёт генератору несколько узлов, из которых он
+    ///     строит selector/urltest (иначе активным был бы один узел). Идемпотентно: повторное
+    ///     обновление подписки не плодит дубликаты, а только чинит ядро группы.
+    /// </summary>
+    /// <param name="subItem">Подписка, чьи узлы только что импортированы.</param>
+    /// <param name="coreType">
+    ///     Ядро импортированных узлов. Передаётся явно: в момент импорта в БД ещё лежат прежние
+    ///     узлы подписки (удаляются вызывающим кодом позже), и вывод «по детям» увидел бы смесь.
+    /// </param>
+    private static async Task EnsureSplitOutboundsPolicyGroupAsync(SubItem subItem, ECoreType coreType)
+    {
+        if (subItem.Id.IsNullOrEmpty())
+        {
+            return;
+        }
+
+        var remark = BuildPolicyGroupRemark(subItem.Remarks);
+        var existing = (await ConfigDbQuery.ProfileItems(subItem.Id) ?? [])
+            .FirstOrDefault(p => p.ConfigType == EConfigType.PolicyGroup && p.Remarks == remark);
+        if (existing is not null)
+        {
+            if (existing.CoreType != coreType)
+            {
+                existing.CoreType = coreType;
+                await AddServerCommon(existing, true);
+            }
+            return;
+        }
+
+        var ret = await AddGroupAllServer(subItem, coreType);
+        if (ret.Success != true)
+        {
+            Logging.SaveLog($"{_tag}: split outbounds: failed to create the policy group for subscription {subItem.Id}");
+        }
     }
 
     /// <summary>
@@ -1633,6 +1715,26 @@ public static class ConfigDbHandler
     {
         var subRemarks = subItem.Remarks;
         var customCoreType = subItem.CustomCoreType!.Value;
+
+        // E2/P4: подписка Liberty с UA sing-box/* отдаёт один полный конфиг (tun-inbound,
+        // selector/urltest, все узлы внутри файла). Разбор на outbound-профили делает узлы
+        // полноценными элементами списка: их можно тестировать и авто-выбирать, а генератор
+        // добавляет к ним tun, selector/urltest, clash_api и routing Liberty-«Auto».
+        // Ноль разобранных узлов — не ошибка: падаем обратно на полный Custom-конфиг (P2).
+        if (customCoreType == ECoreType.sing_box && subItem.SplitOutbounds)
+        {
+            var outboundProfiles = SingboxFmt.ResolveToCustomOutbound(strData, subRemarks);
+            if (outboundProfiles.Count > 0)
+            {
+                var outboundCount = await AddBatchCustomServers(outboundProfiles, subid, isSub, subItem);
+                if (outboundCount > 0)
+                {
+                    await EnsureSplitOutboundsPolicyGroupAsync(subItem, customCoreType);
+                    return outboundCount;
+                }
+            }
+            Logging.SaveLog($"{_tag}: split outbounds: no outbound profile in subscription {subid}, falling back to a single custom config");
+        }
 
         var lstProfiles = customCoreType switch
         {
@@ -2058,6 +2160,7 @@ public static class ConfigDbHandler
             item.PreSocksPort = subItem.PreSocksPort;
             item.Memo = subItem.Memo;
             item.CustomCoreType = subItem.CustomCoreType;
+            item.SplitOutbounds = subItem.SplitOutbounds;
             item.PreResolver = subItem.PreResolver;
         }
 

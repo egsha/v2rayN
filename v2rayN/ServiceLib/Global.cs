@@ -41,6 +41,16 @@ public class Global
     public const string LibertyRoutingFileName = NamespaceSample + "custom_routing_liberty";
 
     /// <summary>
+    ///     E1/P4: User-Agent, которым подписка Liberty отдаёт sing-box-выдачу (один полный конфиг с
+    ///     tun-inbound, selector/urltest и узлами) вместо массива полных Xray-конфигов.
+    ///     Переключатель формата у провайдера — именно User-Agent: параметр <c>?format=</c>
+    ///     игнорируется (измерено, `docs/reports/03c-import-mechanism.md` §2). Значение попадает в
+    ///     <see cref="SubItem.UserAgent" /> и уходит в заголовок запроса как есть
+    ///     (`Handler/SubscriptionHandler.cs:143`).
+    /// </summary>
+    public const string LibertySingboxUserAgent = "sing-box/1.12.0";
+
+    /// <summary>
     ///     Замечание встроенного whitelist-профиля апстрима. Он был routing-дефолтом до Liberty,
     ///     поэтому именно с него миграция R4 переключает установку на Liberty-«Auto».
     /// </summary>

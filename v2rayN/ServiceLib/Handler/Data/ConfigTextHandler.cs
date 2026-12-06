@@ -26,6 +26,24 @@ public static class ConfigTextHandler
     }
 
     /// <summary>
+    ///     E5/P4: дефолт TUN для новой установки — включён. TUN — основной режим Liberty, а
+    ///     привилегии даёт системная служба W04 (R1). Согласовано с сервис-гейтом
+    ///     (`StatusBarViewModel.AllowEnableTun`): при отсутствии юнита запуск с TUN отвергается
+    ///     явно («служба не установлена», `CoreManager.CoreStart` → `EvaluateLaunch`), поэтому
+    ///     тихого старта «без tun» не бывает — пользователь видит причину, а W11 ставит службу.
+    /// </summary>
+    public static TunModeItem CreateDefaultTunModeItem()
+    {
+        return new TunModeItem
+        {
+            EnableTun = true,
+            Mtu = 9000,
+            IcmpRouting = Global.TunIcmpRoutingPolicies.First(),
+            EnableLegacyProtect = true,
+        };
+    }
+
+    /// <summary>
     /// Load the application configuration file
     /// If the file exists, deserialize it from JSON
     /// If not found, create a new Config object with default settings
@@ -103,13 +121,7 @@ public static class ConfigTextHandler
             PermitWithoutStream = false,
             InitialWindowsSize = 0,
         };
-        config.TunModeItem ??= new TunModeItem
-        {
-            EnableTun = false,
-            Mtu = 9000,
-            IcmpRouting = Global.TunIcmpRoutingPolicies.First(),
-            EnableLegacyProtect = true,
-        };
+        config.TunModeItem ??= CreateDefaultTunModeItem();
         config.GuiItem ??= new();
         if (!Global.RootCertProviders.Contains(config.GuiItem.RootCertProvider))
         {

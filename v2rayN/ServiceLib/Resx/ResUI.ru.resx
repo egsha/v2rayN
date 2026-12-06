@@ -567,6 +567,15 @@
   <data name="LvUserAgent" xml:space="preserve">
     <value>User-Agent (необязательно)</value>
   </data>
+  <data name="LvUserAgentTip" xml:space="preserve">
+    <value>Liberty: укажите sing-box/1.12.0, чтобы получить подписку в формате sing-box. Провайдер переключает формат по User-Agent, параметр ?format= игнорируется.</value>
+  </data>
+  <data name="LvSplitOutbounds" xml:space="preserve">
+    <value>Разбирать на узлы</value>
+  </data>
+  <data name="LvSplitOutboundsTip" xml:space="preserve">
+    <value>Подписка sing-box: каждый outbound импортируется отдельным узлом вместо одного полного Custom-конфига. Нужно для TUN, Liberty-«Auto», тестов скорости и hot-switch. Если разобрать нечего — сохраняется полный Custom-конфиг.</value>
+  </data>
   <data name="TbCancel" xml:space="preserve">
     <value>Отмена</value>
   </data>
