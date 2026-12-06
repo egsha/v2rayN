@@ -209,7 +209,65 @@ note "sudoers:  visudo -cf — parsed OK"
 note "tools:    CLI + MCP + unittest'ы"
 note "share:    sample/custom_routing_liberty.json (G-12), srss/ ($(find "$SOURCE/share/srss" -name '*.srs' | wc -l) .srs, G-07)"
 
-# --- 4. Бэкап (S6) ----------------------------------------------------------
+# --- 4. Откат при сбое ------------------------------------------------------
+# Определён до бэкапов: сбой на любом шаге (включая перемещение старого /opt)
+# должен возвращать систему в исходное состояние.
+systemd_reload() {
+    [[ -n $ROOT_PREFIX ]] && return 0
+    command -v systemctl >/dev/null || return 0
+    [[ -d /run/systemd/system ]] || return 0
+    systemctl daemon-reload
+}
+
+restore_or_remove() {
+    local path=$1 display=$2 rel src
+    rel=${path#"$ROOT_PREFIX"}
+    rel=${rel#/}
+    src="$BACKUP_DIR/files/$rel"
+    if [[ -n $BACKUP_DIR && -e $src ]]; then
+        mkdir -p "$(dirname "$path")"
+        rm -f "$path"
+        cp -a "$src" "$path"
+        printf '  [rollback] восстановлен %s из бэкапа\n' "$display" >&2
+    else
+        rm -f "$path"
+        printf '  [rollback] удалён %s (install его создал)\n' "$display" >&2
+    fi
+}
+
+on_error() {
+    local rc=$?
+    trap - ERR
+    set +e
+    if ((DRY_RUN)); then
+        printf '\n[install] СБОЙ в dry-run (код %s): изменений нет\n' "$rc" >&2
+        exit "$rc"
+    fi
+    printf '\n[install] СБОЙ (код %s) — автоматический откат\n' "$rc" >&2
+    if ((APP_MOVED)); then
+        [[ -d $R_APP ]] && rm -rf "$R_APP"
+        if [[ -n $BACKUP_DIR && -d $BACKUP_DIR/opt-v2rayn-liberty ]]; then
+            mv "$BACKUP_DIR/opt-v2rayn-liberty" "$R_APP"
+            printf '  [rollback] восстановлен каталог %s\n' "$R_APP" >&2
+        fi
+    elif ((APP_INSTALLED)); then
+        rm -rf "$R_APP"
+        printf '  [rollback] удалён каталог %s (создан install)\n' "$R_APP" >&2
+    fi
+    ((UNIT_INSTALLED)) && restore_or_remove "$R_UNIT" "$UNIT_PATH"
+    ((SUDOERS_INSTALLED)) && restore_or_remove "$R_SUDOERS" "$SUDOERS_PATH"
+    ((CLI_INSTALLED)) && restore_or_remove "$R_CLI" "$CLI_PATH"
+    systemd_reload
+    if [[ -n $BACKUP_DIR ]]; then
+        printf '[install] откат завершён. Бэкапы сохранены: %s\n' "$BACKUP_DIR" >&2
+    else
+        printf '[install] откат завершён. Перезаписываемых файлов не было.\n' >&2
+    fi
+    exit "$rc"
+}
+trap 'on_error' ERR
+
+# --- 5. Бэкап (S6) ----------------------------------------------------------
 section "2. Бэкап затрагиваемых файлов (S6)"
 
 # Первый бэкап = состояние ДО самой первой установки. Повторные установки его не
@@ -279,58 +337,6 @@ fi
 if ((!FIRST_BACKUP_KNOWN)); then
     FIRST_BACKUP_DIR=$BACKUP_DIR
 fi
-
-# --- 5. Откат при сбое ------------------------------------------------------
-systemd_reload() {
-    [[ -n $ROOT_PREFIX ]] && return 0
-    command -v systemctl >/dev/null || return 0
-    [[ -d /run/systemd/system ]] || return 0
-    systemctl daemon-reload
-}
-
-restore_or_remove() {
-    local path=$1 display=$2 rel src
-    rel=${path#"$ROOT_PREFIX"}
-    rel=${rel#/}
-    src="$BACKUP_DIR/files/$rel"
-    if [[ -n $BACKUP_DIR && -e $src ]]; then
-        mkdir -p "$(dirname "$path")"
-        rm -f "$path"
-        cp -a "$src" "$path"
-        printf '  [rollback] восстановлен %s из бэкапа\n' "$display" >&2
-    else
-        rm -f "$path"
-        printf '  [rollback] удалён %s (install его создал)\n' "$display" >&2
-    fi
-}
-
-on_error() {
-    local rc=$?
-    trap - ERR
-    set +e
-    printf '\n[install] СБОЙ (код %s) — автоматический откат\n' "$rc" >&2
-    if ((APP_MOVED)); then
-        [[ -d $R_APP ]] && rm -rf "$R_APP"
-        if [[ -n $BACKUP_DIR && -d $BACKUP_DIR/opt-v2rayn-liberty ]]; then
-            mv "$BACKUP_DIR/opt-v2rayn-liberty" "$R_APP"
-            printf '  [rollback] восстановлен каталог %s\n' "$R_APP" >&2
-        fi
-    elif ((APP_INSTALLED)); then
-        rm -rf "$R_APP"
-        printf '  [rollback] удалён каталог %s (создан install)\n' "$R_APP" >&2
-    fi
-    ((UNIT_INSTALLED)) && restore_or_remove "$R_UNIT" "$UNIT_PATH"
-    ((SUDOERS_INSTALLED)) && restore_or_remove "$R_SUDOERS" "$SUDOERS_PATH"
-    ((CLI_INSTALLED)) && restore_or_remove "$R_CLI" "$CLI_PATH"
-    systemd_reload
-    if [[ -n $BACKUP_DIR ]]; then
-        printf '[install] откат завершён. Бэкапы сохранены: %s\n' "$BACKUP_DIR" >&2
-    else
-        printf '[install] откат завершён. Перезаписываемых файлов не было.\n' >&2
-    fi
-    exit "$rc"
-}
-trap 'on_error' ERR
 
 # --- 6. Установка -----------------------------------------------------------
 install_app_tree() {
