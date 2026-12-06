@@ -20,9 +20,14 @@ WorkingDirectory=%h/.local/share/v2rayN/binConfigs
 ExecStart=/opt/v2rayn-liberty/bin/sing_box/sing-box run -c %h/.local/share/v2rayN/binConfigs/config.json --disable-color
 
 # TUN + routes need CAP_NET_ADMIN; raw sockets (ICMP/ping in rules) need CAP_NET_RAW.
-# Spike 06.12.2026 (unshare -r -n -> ip tuntap add probe0 mode tun): capability is
-# sufficient to create the device. auto_route in the host netns is verified at W11;
-# if it turns out to need full root, switch User= to root (single-line change).
+# Evidence (W04-S 06.12.2026, packaging/README.md §6): sing-box 1.14.8 started with
+# EXACTLY these two caps + NoNewPrivileges=1 created a TUN device inside a private
+# netns (CapEff=0x3000 = cap_net_admin,cap_net_raw); the same run without CAP_NET_ADMIN
+# dies with "open tun: TUNSETIFF: operation not permitted". The device path needs no root.
+# NOT proven here: auto_route/strict_route and ICMP in the HOST netns - that is W11, in
+# the maintenance window. If auto_route needs more than these caps, switch to User=root
+# (single-line change, see packaging/README.md §6).
+# Do NOT add PrivateDevices=yes: it hides /dev/net/tun and TUN creation fails with EPERM.
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 

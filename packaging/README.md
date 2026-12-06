@@ -60,6 +60,16 @@ systemd-analyze verify packaging/v2rayn-core.service
 grep -c 'NOPASSWD' packaging/sudoers.d/90-v2rayn-liberty                  # 3
 grep -v '^#' packaging/sudoers.d/90-v2rayn-liberty | grep -n '|'          # пусто (в комментариях объяснение есть)
 grep -v '^#' packaging/sudoers.d/90-v2rayn-liberty | grep -n 'is-active\|status'  # пусто
+
+# 4. Имена capability реально разобраны (systemd-analyze verify опечатки НЕ ловит, см. §6)
+tmp=$(mktemp --suffix=.service)
+cp packaging/v2rayn-core.service "$tmp"
+sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/true|; s|^WorkingDirectory=.*|WorkingDirectory=/home/egsha|; s|^Type=.*|Type=nonsense|' "$tmp"
+SYSTEMD_LOG_LEVEL=debug systemd-analyze verify "$tmp" 2>&1 | grep -e 'CapabilityBoundingSet:' -e 'AmbientCapabilities:' -e 'Failed to parse capability'
+# ожидаемо:  CapabilityBoundingSet: cap_net_admin cap_net_raw
+#            AmbientCapabilities: cap_net_admin cap_net_raw
+#            и ни одной строки "Failed to parse capability"
+rm -f "$tmp"
 ```
 
 `visudo -cf` проверяет **только синтаксис**. Запись вида
@@ -109,11 +119,67 @@ sudo systemctl daemon-reload
   отключается с понятным сообщением («поддерживается только на Linux»), пароль не
   запрашивается. Это осознанная деградация личного Linux-форка (решение R-03, guardrail «в»).
 
-## 6. Границы этапа
+## 6. Почему `User=egsha`: спайк capabilities (W04-S, 06.12.2026)
 
-* На W04 в `/etc`, systemd и sudoers **ничего не устанавливалось**.
-* Сеть машины не менялась, TUN не поднимался; spike на capabilities выполнен в
-  приватном netns (`unshare -r -n`), host не затронут.
-* Открытые вопросы к W11: достаточность `CAP_NET_ADMIN`/`CAP_NET_RAW` для `auto_route`
-  в host-netns (если нет — `User=root` одной строкой); закрытие G-04 (путь данных);
-  выключение конкурирующих `happd.service`/`HiddifyAdminBG.service` (G-03).
+**Решение: `User=egsha` + `AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW`, не `User=root`.**
+Проверено в приватном network namespace (host-сеть не затрагивалась; протокол и сырые логи —
+`docs/reports/03a-caps-spike.md` и `docs/reports/raw/03a-*.log` в дереве проекта, вне этого репозитория).
+
+| Что проверяли | Как | Результат |
+|---|---|---|
+| W04 §3.6, для сравнения | `unshare -r -n` → `ip tuntap add dev probe4 mode tun` | `rc=0`, но в userns процесс держит **весь** набор capability (`capsh --print` → `Current: =ep`) — это доказывает «можно без root», а не «достаточно двух» |
+| **ровно capability юнита** | тот же netns + `setpriv`, оставляющий только `cap_net_admin,cap_net_raw` и `--no-new-privs`, → `ip tuntap add dev probe0 mode tun` | `rc=0`, `type tun`, устройство создано и удалено |
+| **реальный sing-box 1.14.8** | те же два caps + NNP=1, конфиг с `tun`-inbound (`auto_route=false`) | устройство `sbprobe0` поднято и получило `172.31.255.1/30`; `CapEff=0x3000` = `cap_net_admin,cap_net_raw`; лог `inbound/tun[tun-in]: started at sbprobe0` |
+| контроль «без NET_ADMIN» | те же прогоны, оставлен только `cap_net_raw` | `ip tuntap add` → `ioctl(TUNSETIFF): Operation not permitted`; sing-box → `FATAL … open tun: TUNSETIFF: operation not permitted` |
+| зачем второй cap | только `CAP_NET_ADMIN`, без `CAP_NET_RAW` | TUN создаётся (для устройства NET_RAW **не** нужен), но `ping` падает `socket: Operation not permitted` — NET_RAW нужен для raw-сокетов/ICMP в правилах |
+
+Следствия:
+
+* `User=root` для создания TUN **не** нужен; отказ от root сохраняется (T1 ослаблен, `cache.db`/`srss`
+  остаются пользовательскими, ядро не исполняется от root).
+* `CAP_NET_RAW` оставлен осознанно: для самого устройства он не требуется, но нужен для ICMP/`ping`-правил.
+* `ip link add <dev> type tun` на этом ядре/iproute2 **не работает**:
+  `Error: tun/tap creation via rtnetlink is not supported.` Рабочая форма — `ip tuntap add`
+  (ioctl `TUNSETIFF`), и именно её использует sing-box (`open tun: TUNSETIFF` в его ошибке).
+* `NoNewPrivileges=yes` совместим с `AmbientCapabilities=`: после `execve` ambient-набор сохраняется
+  (проверено `setpriv --no-new-privs` + `capsh --print` → `Current: cap_net_admin,cap_net_raw=eip`).
+* **Не добавлять `PrivateDevices=yes`** при будущем хардненинге: он скрывает `/dev/net/tun`,
+  и создание TUN упадёт с `EPERM`.
+
+**Как это проверено на уровне systemd (юнит не устанавливался).** `systemd-analyze verify` на копии
+с существующим `ExecStart` даёт `rc=0` и пустой вывод. Но `systemd-analyze verify` **не валидирует
+имена capability**: копия с опечаткой `CAP_NET_ADMN` тоже даёт `rc=0` и молчание — systemd пишет
+`Failed to parse capability 'CAP_NET_ADMN', ignoring` только при `SYSTEMD_LOG_LEVEL=debug`, и
+capability **молча выкидывается** (в отладочном дампе строка `AmbientCapabilities:` исчезает).
+Поэтому настоящая проверка — отладочный дамп разобранного юнита:
+
+```
+$ SYSTEMD_LOG_LEVEL=debug systemd-analyze verify <копия>.service
+		CapabilityBoundingSet: cap_net_admin cap_net_raw
+		AmbientCapabilities: cap_net_admin cap_net_raw
+```
+
+Обе строки разобраны ровно в две нужные capability. На W11 подтвердить на живой службе:
+`systemctl show v2rayn-core.service -p AmbientCapabilities` (ожидаемо `cap_net_admin cap_net_raw`);
+если capability «потерялась», TUN упадёт с `EPERM`, а не с понятной ошибкой.
+
+**Чего этот спайк НЕ доказывает** (чтобы не создавать ложной уверенности):
+
+* `auto_route=true` / `strict_route=true` в **host** netns — не проверялись: это маршруты и policy-rules
+  на живой сети, только окно обслуживания W11. В приватном netns маршрутизировать нечего.
+* ICMP-путь через TUN в host netns — не проверялся (W11).
+* Совместимость с `happd.service`/`HiddifyAdminBG.service` за default route (G-03) — W11/W12.
+* Служба целиком не запускалась: бинаря по пути `ExecStart` ещё нет (ставится на W08/W11).
+* `auto_redirect` (nftables) не проверялся — в целевом профиле не включён; при включении проверять
+  на W11 вместе с `auto_route`.
+
+## 7. Границы этапа
+
+* На W04/W04-S в `/etc`, systemd и sudoers **ничего не устанавливалось**.
+* Сеть машины не менялась, TUN на хосте не поднимался: все привилегированные пробы — в приватном
+  netns (`unshare -r -n`), созданные там устройства исчезали вместе с namespace;
+  `ip -br a` до/после совпал, `curl -o /dev/null -w '%{http_code}' https://api.ipify.org` — `200` до и после.
+* Открытые вопросы к W11: поведение `auto_route`/`strict_route` в **host**-netns с этими capability
+  (если не хватает — `User=root` одной строкой) и подтверждение `systemctl show v2rayn-core.service
+  -p AmbientCapabilities`; закрытие G-04 (путь данных); выключение конкурирующих
+  `happd.service`/`HiddifyAdminBG.service` (G-03).
