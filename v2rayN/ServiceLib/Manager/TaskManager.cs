@@ -121,6 +121,11 @@ public class TaskManager
 
             if (updated)
             {
+                // R4: Liberty-«Auto» остаётся routing-дефолтом и после обновления подписки.
+                // Апдейт подписки routing не трогает; вызов идемпотентен и не перетирает явный
+                // выбор пользователя (см. ConfigDbHandler.EnsureLibertyIsDefaultAsync).
+                await ConfigDbHandler.EnsureLibertyIsDefaultAsync();
+
                 // R3: после успешного авто-обновления подписки — фоновый тест всех серверов.
                 // Запуск не ждём: очередь работает в фоне и сама отменяет предыдущий прогон.
                 _ = SubscriptionSpeedtestTrigger.TryStartAsync(item.Id);

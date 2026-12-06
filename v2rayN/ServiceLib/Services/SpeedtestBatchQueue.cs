@@ -14,6 +14,12 @@ public sealed record SpeedtestBatchOptions
 
     public bool Upload { get; init; } = true;
 
+    /// <summary>
+    ///     Собирать гео-признак страны узла (R2). Не зависит от UI-флага <c>HideColumnIpInfo</c>:
+    ///     страна нужна алгоритму автовыбора, а не только колонке «IP/страна».
+    /// </summary>
+    public bool CollectCountry { get; init; } = true;
+
     /// <summary>Сохранять результаты в БД по завершении прогона (в юнит-тестах отключается).</summary>
     public bool PersistResults { get; init; } = true;
 }

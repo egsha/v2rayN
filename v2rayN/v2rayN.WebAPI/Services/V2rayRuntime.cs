@@ -562,6 +562,10 @@ public sealed partial class V2rayRuntime(
 
                     if (updated)
                     {
+                        // R4: Liberty-«Auto» остаётся routing-дефолтом и после обновления подписки
+                        // (идемпотентно; явный выбор пользователя не перетирается).
+                        await ConfigDbHandler.EnsureLibertyIsDefaultAsync();
+
                         // R3: после успешного обновления подписки — фоновый тест всех серверов.
                         // StartSpeedTestAsync только ставит задачу и сразу возвращает OperationView.
                         await StartSpeedTestAsync(new SpeedTestRequest(ESpeedActionType.Mixedtest), operation.Token);
@@ -792,6 +796,9 @@ public sealed partial class V2rayRuntime(
             await _mutations.RunAsync(async () =>
             {
                 Config.IndexId = profile.IndexId;
+                // R2: явный select снаружи (CLI/MCP) — это ручной выбор: автовыбор его не перезаписывает.
+                Config.AutoSelectItem ??= new();
+                Config.AutoSelectItem.ManualIndexId = profile.IndexId;
                 await EnsureConfigSaveSucceededAsync(() => ConfigTextHandler.SaveConfig());
             }, cancellationToken);
         }

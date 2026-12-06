@@ -903,6 +903,21 @@
   <data name="menuStopSpeedtest" xml:space="preserve">
     <value>Остановить тест серверов</value>
   </data>
+  <data name="menuSelectBestServer" xml:space="preserve">
+    <value>Автовыбор лучшего сервера</value>
+  </data>
+  <data name="AutoSelectBestServerDone" xml:space="preserve">
+    <value>Автовыбор: {0} — {1} Мбит/с, {2} мс</value>
+  </data>
+  <data name="AutoSelectNoSuitableServer" xml:space="preserve">
+    <value>Автовыбор: нет подходящего узла (не-РФ с валидным пингом)</value>
+  </data>
+  <data name="AutoSelectManualChoice" xml:space="preserve">
+    <value>Автовыбор: узел выбран вручную — не перезаписываю</value>
+  </data>
+  <data name="AutoSelectDisabled" xml:space="preserve">
+    <value>Автовыбор выключен</value>
+  </data>
   <data name="FailedToRunCore" xml:space="preserve">
     <value>Не удалось запустить ядро, см. сообщение</value>
   </data>

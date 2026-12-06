@@ -269,6 +269,13 @@ public partial class MainWindowViewModel : MyReactiveObject
             .ObserveOn(RxSchedulers.MainThreadScheduler)
             .Subscribe(bl => BlNewUpdate = bl);
 
+        // R2: автовыбор переключил сервер (после фонового теста или явной команды) — обновить список
+        // и перезапустить ядро на выбранном узле. На старте событие игнорируется: Init сам сделает Reload.
+        AppEvents.AutoSelectApplied
+            .AsObservable()
+            .ObserveOn(RxSchedulers.MainThreadScheduler)
+            .SubscribeAsync(async result => await OnAutoSelectApplied(result));
+
         #endregion AppEvents
 
         ProfilesViewModel.RefreshServersRequested
@@ -329,6 +336,11 @@ public partial class MainWindowViewModel : MyReactiveObject
         await ConfigDbHandler.InitBuiltinDNS();
         await ConfigDbHandler.InitBuiltinFullConfigTemplate();
         await ProfileExManager.Instance.Init();
+
+        // R2: автовыбор при старте — по сохранённым результатам прошлых прогонов, без обращения к сети.
+        // Явный выбор пользователя (AutoSelectItem.ManualIndexId) приоритетнее и не перезаписывается.
+        await BestServerAutoSelectRunner.TryRunAsync(AutoSelectTrigger.Startup);
+
         await CoreManager.Instance.Init(_config, UpdateHandler);
         await CertPemManager.Instance.Init(_config);
         TaskManager.Instance.RegUpdateTask(_config, UpdateTaskHandler);
@@ -339,6 +351,24 @@ public partial class MainWindowViewModel : MyReactiveObject
         }
         await RefreshServersDispatcherAsync();
 
+        await Reload();
+
+        // С этого момента события автовыбора должны применяться сразу (стартовый выбор уже учтён выше).
+        _initCompleted = true;
+    }
+
+    /// <summary>
+    ///     R2: автовыбор переключил текущий сервер — обновить список и перезапустить ядро на выбранном узле.
+    ///     До окончания инициализации событие игнорируется (Init сам вызывает RefreshServers + Reload).
+    /// </summary>
+    private async Task OnAutoSelectApplied(AutoSelectApplyResult result)
+    {
+        if (!_initCompleted || !result.ConfigChanged)
+        {
+            return;
+        }
+
+        await RefreshServersDispatcherAsync();
         await Reload();
     }
 
@@ -581,6 +611,10 @@ public partial class MainWindowViewModel : MyReactiveObject
 
             if (updated)
             {
+                // R4: Liberty-«Auto» — routing-дефолт, в том числе после обновления подписки
+                // (идемпотентно; явный выбор пользователя не перетирается).
+                await ConfigDbHandler.EnsureLibertyIsDefaultAsync();
+
                 // R3: хук «после успешного обновления подписки» — фоновый тест всех серверов
                 // (пинг + download + upload). UI не блокируется, повторное обновление отменяет прогон.
                 _ = SubscriptionSpeedtestTrigger.TryStartAsync(subId);
@@ -672,6 +706,9 @@ public partial class MainWindowViewModel : MyReactiveObject
 
     private bool _hasNextReloadJob = false;
     private readonly SemaphoreSlim _reloadSemaphore = new(1, 1);
+
+    /// <summary>Инициализация завершена (до этого события автовыбора R2 не должны вызывать Reload).</summary>
+    private bool _initCompleted;
 
     public async Task Reload()
     {

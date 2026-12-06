@@ -682,6 +682,51 @@ namespace ServiceLib.Resx {
         }
         
         /// <summary>
+        ///   查找类似 Select best server (auto) 的本地化字符串。
+        /// </summary>
+        public static string menuSelectBestServer {
+            get {
+                return ResourceManager.GetString("menuSelectBestServer", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 Auto-select: {0} — {1} Mbit/s, {2} ms 的本地化字符串。
+        /// </summary>
+        public static string AutoSelectBestServerDone {
+            get {
+                return ResourceManager.GetString("AutoSelectBestServerDone", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 Auto-select: no suitable node 的本地化字符串。
+        /// </summary>
+        public static string AutoSelectNoSuitableServer {
+            get {
+                return ResourceManager.GetString("AutoSelectNoSuitableServer", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 Auto-select: server chosen manually 的本地化字符串。
+        /// </summary>
+        public static string AutoSelectManualChoice {
+            get {
+                return ResourceManager.GetString("AutoSelectManualChoice", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 Auto-select is disabled 的本地化字符串。
+        /// </summary>
+        public static string AutoSelectDisabled {
+            get {
+                return ResourceManager.GetString("AutoSelectDisabled", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   查找类似 TLS 的本地化字符串。
         /// </summary>
         public static string LvTLS {

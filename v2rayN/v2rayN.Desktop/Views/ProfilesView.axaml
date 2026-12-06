@@ -156,6 +156,9 @@
                             Header="{x:Static resx:ResUI.menuSetDefaultServer}"
                             InputGesture="Enter" />
                         <MenuItem
+                            x:Name="menuSelectBestServer"
+                            Header="{x:Static resx:ResUI.menuSelectBestServer}" />
+                        <MenuItem
                             x:Name="menuEditServer"
                             Header="{x:Static resx:ResUI.menuEditServer}"
                             InputGesture="Ctrl+D" />

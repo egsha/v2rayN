@@ -903,6 +903,21 @@
   <data name="menuStopSpeedtest" xml:space="preserve">
     <value>Stop server testing</value>
   </data>
+  <data name="menuSelectBestServer" xml:space="preserve">
+    <value>Select best server (auto)</value>
+  </data>
+  <data name="AutoSelectBestServerDone" xml:space="preserve">
+    <value>Auto-select: {0} — {1} Mbit/s, {2} ms</value>
+  </data>
+  <data name="AutoSelectNoSuitableServer" xml:space="preserve">
+    <value>Auto-select: no suitable node (non-Russian with a valid ping)</value>
+  </data>
+  <data name="AutoSelectManualChoice" xml:space="preserve">
+    <value>Auto-select: server chosen manually, keeping it</value>
+  </data>
+  <data name="AutoSelectDisabled" xml:space="preserve">
+    <value>Auto-select is disabled</value>
+  </data>
   <data name="FailedToRunCore" xml:space="preserve">
     <value>Failed to run Core, please check the prompt information</value>
   </data>

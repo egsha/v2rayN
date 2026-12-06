@@ -73,6 +73,10 @@ public partial class ProfilesViewModel : MyReactiveObject
     public ReactiveCommand<RxVoid, RxVoid> RemoveDuplicateServerCmd { get; }
     public ReactiveCommand<RxVoid, RxVoid> CopyServerCmd { get; }
     public ReactiveCommand<RxVoid, RxVoid> SetDefaultServerCmd { get; }
+
+    /// <summary>R2: явный запуск автовыбора лучшего не-РФ узла (снимает ручную фиксацию).</summary>
+    public ReactiveCommand<RxVoid, RxVoid> SelectBestServerCmd { get; }
+
     public ReactiveCommand<RxVoid, RxVoid> ShareServerCmd { get; }
     public ReactiveCommand<RxVoid, RxVoid> GenGroupAllServerCmd { get; }
     public ReactiveCommand<RxVoid, RxVoid> GenGroupRegionServerCmd { get; }
@@ -154,6 +158,10 @@ public partial class ProfilesViewModel : MyReactiveObject
         {
             await SetDefaultServer();
         }, canEditRemove);
+        SelectBestServerCmd = ReactiveCommand.CreateFromTask(async () =>
+        {
+            await SelectBestServerAsync();
+        });
         ShareServerCmd = ReactiveCommand.CreateFromTask(async () =>
         {
             await ShareServerAsync();
@@ -272,6 +280,12 @@ public partial class ProfilesViewModel : MyReactiveObject
             .ObserveOn(RxSchedulers.MainThreadScheduler)
             .SubscribeAsync(async result => await UpdateStatistics(result));
 
+        // R2: автовыбор после фонового теста — сообщить, какой узел выбран, и обновить список.
+        AppEvents.AutoSelectApplied
+            .AsObservable()
+            .ObserveOn(RxSchedulers.MainThreadScheduler)
+            .SubscribeAsync(async result => await OnAutoSelectApplied(result));
+
         #endregion AppEvents
 
         _ = Init();
@@ -296,6 +310,25 @@ public partial class ProfilesViewModel : MyReactiveObject
     private void Reload()
     {
         ReloadRequested.Publish();
+    }
+
+    /// <summary>
+    ///     R2: реакция на автовыбор, случившийся в фоне (после теста по обновлению подписки).
+    ///     Явную команду обрабатывает <see cref="SelectBestServerAsync" /> — там своё уведомление.
+    /// </summary>
+    private async Task OnAutoSelectApplied(AutoSelectApplyResult result)
+    {
+        if (result.Trigger == AutoSelectTrigger.Manual)
+        {
+            return;
+        }
+
+        if (result.HasSelection)
+        {
+            NoticeManager.Instance.Enqueue(BuildAutoSelectNotice(result));
+        }
+
+        await RefreshServers();
     }
 
     public async Task SetSpeedTestResult(SpeedTestResult result)
@@ -618,14 +651,20 @@ public partial class ProfilesViewModel : MyReactiveObject
         {
             return;
         }
-        if (indexId == _config.IndexId)
-        {
-            return;
-        }
+
         var item = await ConfigDbQuery.GetProfileItem(indexId);
         if (item is null)
         {
             NoticeManager.Instance.Enqueue(ResUI.PleaseSelectServer);
+            return;
+        }
+
+        // R2: ручной выбор имеет приоритет — фиксируем его, чтобы автовыбор не перезаписал узел
+        // (пока узел присутствует в подписке; исчез — фиксация снимается автоматически).
+        await ConfigTextHandler.SetManualServerIndex(indexId);
+
+        if (indexId == _config.IndexId)
+        {
             return;
         }
 
@@ -634,6 +673,48 @@ public partial class ProfilesViewModel : MyReactiveObject
             await RefreshServers();
             Reload();
         }
+    }
+
+    /// <summary>
+    ///     R2: «Автовыбор лучшего сервера» — снять ручную фиксацию и применить выбор алгоритма
+    ///     (валидный пинг → не РФ → максимальный download, при равенстве — меньший пинг).
+    ///     Перезапуск ядра делает подписчик <c>AppEvents.AutoSelectApplied</c> (MainWindowViewModel).
+    /// </summary>
+    public async Task SelectBestServerAsync()
+    {
+        await ConfigTextHandler.ClearManualServer();
+        var result = await BestServerAutoSelectRunner.TryRunAsync(AutoSelectTrigger.Manual);
+        await RefreshServers();
+        NoticeManager.Instance.Enqueue(BuildAutoSelectNotice(result));
+    }
+
+    /// <summary>Текст уведомления об автовыборе (R2): узел, скорость в Мбит/с и пинг.</summary>
+    public static string BuildAutoSelectNotice(AutoSelectApplyResult result)
+    {
+        if (result.Detail == BestServerAutoSelect.ReasonDisabled)
+        {
+            return ResUI.AutoSelectDisabled;
+        }
+
+        if (result.Detail == BestServerAutoSelect.ReasonManualChoice)
+        {
+            return ResUI.AutoSelectManualChoice;
+        }
+
+        var selection = result.Selection;
+        if (selection is null || !result.HasSelection)
+        {
+            return ResUI.AutoSelectNoSuitableServer;
+        }
+
+        var chosen = selection.Ranked.FirstOrDefault(t => t.IndexId == result.SelectedIndexId);
+        var name = chosen is null || chosen.Remarks.IsNullOrEmpty()
+            ? result.SelectedIndexId ?? string.Empty
+            : chosen.Remarks;
+        var mbps = SpeedUnit.FormatMbps(chosen?.DownloadMBps ?? 0m);
+        return string.Format(ResUI.AutoSelectBestServerDone, name,
+            string.IsNullOrEmpty(mbps) ? "0.0" : mbps,
+            chosen?.DelayMs ?? 0);
     }
 
     public async Task ShareServerAsync()

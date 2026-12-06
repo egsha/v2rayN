@@ -2461,6 +2461,10 @@ public static class ConfigDbHandler
 
         if (!blImportAdvancedRules && items.Count() > 0) // items.Count(u => u.Remarks.StartsWith(ver)) > 0)
         {
+            // R4: на уже установленном клиенте профиль Liberty-«Auto» мог не создаться (апгрейд с апстрима) —
+            // досоздаём его до раннего выхода.
+            var libertyUpgrade = await EnsureLibertyRoutingAsync(items);
+
             //migrate
             //TODO Temporary code to be removed later
             if (CurrentConfig.RoutingBasicItem.RoutingIndexId.IsNotEmpty())
@@ -2472,6 +2476,10 @@ public static class ConfigDbHandler
                 }
                 CurrentConfig.RoutingBasicItem.RoutingIndexId = string.Empty;
             }
+
+            // R4: миграция R2/R4 — Liberty-«Auto» становится дефолтом, но только если пользователь
+            // не выбрал другой routing явно (см. EnsureLibertyIsDefaultAsync).
+            await EnsureLibertyIsDefaultAsync(libertyUpgrade);
 
             return 0;
         }
@@ -2504,11 +2512,80 @@ public static class ConfigDbHandler
         };
         await AddBatchRoutingRules(item1, EmbedUtils.GetEmbedText(Global.CustomRoutingFileName + "global"));
 
+        // R4: Liberty-«Auto» — routing-дефолт Liberty (PROJECT.md §1 «2а», `docs/design-tun.md` §5/§6).
+        // Создаётся после встроенных профилей, чтобы Sort шёл следом за ними.
+        var liberty = await EnsureLibertyRoutingAsync();
+
         if (!blImportAdvancedRules)
         {
-            await SetDefaultRouting(item2);
+            // Если шаблон Liberty недоступен/не разобран — не ломаем старт, остаётся апстримный whitelist.
+            await SetDefaultRouting(liberty ?? item2);
         }
         return 0;
+    }
+
+    /// <summary>
+    ///     R4: гарантировать наличие встроенного routing-профиля Liberty-«Auto» (вариант A, `design-tun.md` §5).
+    ///     Возвращает существующий/созданный профиль; <c>null</c> — шаблон пуст или не разобрался
+    ///     (пустой профиль молча не публикуется: лучше апстримный дефолт, чем правила, которые не работают).
+    /// </summary>
+    public static async Task<RoutingItem?> EnsureLibertyRoutingAsync(List<RoutingItem>? items = null)
+    {
+        items ??= await ConfigDbQuery.RoutingItems();
+
+        var existing = items.FirstOrDefault(t => t.Remarks == Global.LibertyRoutingRemarks);
+        if (existing != null)
+        {
+            return existing;
+        }
+
+        var item = new RoutingItem()
+        {
+            Remarks = Global.LibertyRoutingRemarks,
+            Url = string.Empty,
+            Sort = (items.Count == 0 ? 0 : items.Max(t => t.Sort)) + 1,
+        };
+
+        var template = EmbedUtils.GetEmbedText(Global.LibertyRoutingFileName);
+        if (template.IsNullOrEmpty()
+            || await AddBatchRoutingRules(item, template) != 0
+            || item.RuleNum <= 0)
+        {
+            Logging.SaveLog("InitBuiltinRouting: Liberty-Auto template is missing or invalid");
+            return null;
+        }
+
+        return item;
+    }
+
+    /// <summary>
+    ///     R4: сделать Liberty-«Auto» дефолтом, если пользователь не выбрал другой routing явно.
+    ///     Явным выбором считается любой активный профиль, кроме встроенного whitelist апстрима
+    ///     (он был дефолтом «по умолчанию», а не выбором пользователя). Повторные вызовы идемпотентны —
+    ///     поэтому метод безопасно вызывать и после обновления подписки, и на каждом старте.
+    /// </summary>
+    public static async Task<int> EnsureLibertyIsDefaultAsync(RoutingItem? liberty = null)
+    {
+        liberty ??= await EnsureLibertyRoutingAsync();
+        if (liberty is null)
+        {
+            return -1;
+        }
+
+        var items = await ConfigDbQuery.RoutingItems();
+        var active = items.FirstOrDefault(t => t.IsActive);
+        if (active?.Id == liberty.Id)
+        {
+            return 0;
+        }
+
+        if (active is not null && active.Remarks != Global.BuiltinWhitelistRemarks)
+        {
+            // Пользователь выбрал другой routing — не перетираем (аналог приоритета ручного выбора сервера).
+            return -1;
+        }
+
+        return await SetDefaultRouting(liberty);
     }
 
     /// <summary>

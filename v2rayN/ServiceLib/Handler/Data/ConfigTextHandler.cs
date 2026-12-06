@@ -117,6 +117,9 @@ public static class ConfigTextHandler
         }
         config.MsgUIItem ??= new();
 
+        // R2: секция автовыбора. Отсутствие секции в старом конфиге = автовыбор включён (дефолт Liberty).
+        config.AutoSelectItem ??= new();
+
         config.UiItem ??= new();
         config.UiItem.MainColumnItem ??= [];
         config.UiItem.WindowSizeItem ??= [];
@@ -187,6 +190,11 @@ public static class ConfigTextHandler
         config.SpeedTestItem.AutoTestNodeTimeoutSeconds = Math.Clamp(
             config.SpeedTestItem.AutoTestNodeTimeoutSeconds ?? Global.SpeedTestAutoNodeTimeoutSecondsDefault,
             Global.SpeedTestAutoNodeTimeoutSecondsMin, Global.SpeedTestAutoNodeTimeoutSecondsMax);
+
+        // R2: без IPAPI-эндпоинта страна узла не определяется (ConnectionHandler.GetIPInfo при пустом
+        // URL сразу возвращает null), а значит автовыбор не сможет исключить РФ. Пустое значение
+        // в конфиге трактуется как «не настроено» и заменяется дефолтом Liberty.
+        config.SpeedTestItem.IPAPIUrl = ResolveIpApiUrl(config.SpeedTestItem.IPAPIUrl);
 
         config.Mux4RayItem ??= new()
         {
@@ -316,6 +324,50 @@ public static class ConfigTextHandler
     }
 
     #endregion UIItem
+
+    #region AutoSelect (R2)
+
+    /// <summary>Включён ли автовыбор лучшего сервера (по умолчанию — да).</summary>
+    public static bool IsAutoSelectEnabled => Config.AutoSelectItem?.IsEnabled ?? true;
+
+    /// <summary>
+    ///     R2: адрес сервиса гео-признака страны. Пустой URL отключает определение страны
+    ///     (<see cref="ConnectionHandler.GetIPInfo" /> возвращает null), поэтому подставляется первый
+    ///     непустой адрес из <see cref="Global.IPAPIUrls" /> — иначе автовыбор не сможет исключить РФ.
+    /// </summary>
+    public static string ResolveIpApiUrl(string? current)
+    {
+        var trimmed = current?.Trim();
+        return trimmed.IsNotEmpty() ? trimmed! : Global.IPAPIUrls.First(t => t.IsNotEmpty());
+    }
+
+    /// <summary>
+    ///     Зафиксировать явный выбор пользователя: автовыбор не будет перезаписывать этот узел,
+    ///     пока тот присутствует в подписке (R2: «ручной выбор имеет приоритет»).
+    /// </summary>
+    public static async Task<int> SetManualServerIndex(string? indexId)
+    {
+        if (indexId.IsNullOrEmpty())
+        {
+            return -1;
+        }
+
+        Config.AutoSelectItem ??= new();
+        Config.AutoSelectItem.ManualIndexId = indexId;
+        await SaveConfig();
+        return 0;
+    }
+
+    /// <summary>Снять ручную фиксацию (пользователь снова отдаёт выбор автовыбору).</summary>
+    public static async Task<int> ClearManualServer()
+    {
+        Config.AutoSelectItem ??= new();
+        Config.AutoSelectItem.ManualIndexId = null;
+        await SaveConfig();
+        return 0;
+    }
+
+    #endregion AutoSelect (R2)
 
     #region DefaultServer
 

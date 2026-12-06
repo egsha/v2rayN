@@ -34,7 +34,7 @@ public static class SubscriptionSpeedtestTrigger
 
             var options = BuildOptions(speedTest);
             Logging.SaveLog($"SubscriptionSpeedtestTrigger: start {targets.Count} servers, concurrency {options.MaxConcurrency}, node timeout {options.NodeTimeout.TotalSeconds:0}s");
-            _ = Queue.RunAsync(targets, options);
+            _ = RunAndSelectAsync(targets, options);
             return true;
         }
         catch (Exception ex)
@@ -42,6 +42,22 @@ public static class SubscriptionSpeedtestTrigger
             Logging.SaveLog("SubscriptionSpeedtestTrigger: failed to start", ex);
             return false;
         }
+    }
+
+    /// <summary>
+    ///     Прогон + автовыбор R2. Автовыбор запускается только по завершённому прогону: если прогон
+    ///     отменён повторным обновлением подписки, данные неполные и выбирать по ним нельзя.
+    /// </summary>
+    private static async Task RunAndSelectAsync(List<SpeedtestTarget> targets, SpeedtestBatchOptions options)
+    {
+        var progress = await Queue.RunAsync(targets, options);
+        if (!progress.IsFinished)
+        {
+            Logging.SaveLog($"SubscriptionSpeedtestTrigger: run interrupted ({progress.Done}/{progress.Total}), auto-select skipped");
+            return;
+        }
+
+        await BestServerAutoSelectRunner.TryRunAsync(AutoSelectTrigger.AfterSpeedtest);
     }
 
     /// <summary>Серверы, которые вообще имеет смысл тестировать (та же выборка, что у Mixedtest).</summary>
@@ -76,6 +92,8 @@ public static class SubscriptionSpeedtestTrigger
             NodeTimeout = TimeSpan.FromSeconds(timeoutSeconds),
             Download = true,
             Upload = true,
+            // R2: страна нужна автовыбору — собираем всегда, независимо от колонки «IP/страна» (G-08).
+            CollectCountry = true,
         };
     }
 }

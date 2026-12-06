@@ -27,6 +27,24 @@ public class Global
     public const string V2raySampleTunRules = NamespaceSample + "SampleTunRules";
     public const string SingboxSampleOutbound = NamespaceSample + "SingboxSampleOutbound";
     public const string CustomRoutingFileName = NamespaceSample + "custom_routing_";
+
+    /// <summary>
+    ///     R4: имя встроенного routing-профиля Liberty-«Auto» (PROJECT.md §1 «2а»: дефолт Liberty).
+    ///     По этому имени профиль находится при повторной инициализации и при миграции.
+    /// </summary>
+    public const string LibertyRoutingRemarks = "Liberty-Auto";
+
+    /// <summary>
+    ///     R4: файл-шаблон правил Liberty-«Auto» (вариант A из `docs/design-tun.md` §5: встроенный,
+    ///     офлайн-самодостаточный, как custom_routing_white/black/global).
+    /// </summary>
+    public const string LibertyRoutingFileName = NamespaceSample + "custom_routing_liberty";
+
+    /// <summary>
+    ///     Замечание встроенного whitelist-профиля апстрима. Он был routing-дефолтом до Liberty,
+    ///     поэтому именно с него миграция R4 переключает установку на Liberty-«Auto».
+    /// </summary>
+    public const string BuiltinWhitelistRemarks = "V4-绕过大陆(Whitelist)";
     public const string TunSingboxDNSFileName = NamespaceSample + "tun_singbox_dns";
     public const string TunSingboxInboundFileName = NamespaceSample + "tun_singbox_inbound";
     public const string TunSingboxRulesFileName = NamespaceSample + "tun_singbox_rules";

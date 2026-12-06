@@ -1,0 +1,71 @@
+[
+  {
+    "remarks": "Liberty-Auto: блок QUIC (udp/443)",
+    "outboundTag": "block",
+    "port": "443",
+    "network": "udp"
+  },
+  {
+    "remarks": "Liberty-Auto: локальные IP — напрямую",
+    "outboundTag": "direct",
+    "ip": [
+      "geoip:private"
+    ]
+  },
+  {
+    "remarks": "Liberty-Auto: локальные домены — напрямую",
+    "outboundTag": "direct",
+    "domain": [
+      "geosite:private"
+    ]
+  },
+  {
+    "remarks": "Liberty-Auto: зона .ru — напрямую",
+    "outboundTag": "direct",
+    "domain": [
+      "domain:ru"
+    ]
+  },
+  {
+    "remarks": "Liberty-Auto: зона .рф (xn--p1ai) — напрямую",
+    "outboundTag": "direct",
+    "domain": [
+      "domain:xn--p1ai"
+    ]
+  },
+  {
+    "remarks": "Liberty-Auto: RU-геосайты — напрямую",
+    "outboundTag": "direct",
+    "domain": [
+      "geosite:category-ru"
+    ]
+  },
+  {
+    "remarks": "Liberty-Auto: банки РФ — напрямую",
+    "outboundTag": "direct",
+    "domain": [
+      "geosite:category-bank-ru"
+    ]
+  },
+  {
+    "remarks": "Liberty-Auto: госуслуги РФ — напрямую",
+    "outboundTag": "direct",
+    "domain": [
+      "geosite:category-gov-ru"
+    ]
+  },
+  {
+    "remarks": "Liberty-Auto: Яндекс — напрямую",
+    "outboundTag": "direct",
+    "domain": [
+      "geosite:yandex"
+    ]
+  },
+  {
+    "remarks": "Liberty-Auto: VK — напрямую",
+    "outboundTag": "direct",
+    "domain": [
+      "geosite:vk"
+    ]
+  }
+]

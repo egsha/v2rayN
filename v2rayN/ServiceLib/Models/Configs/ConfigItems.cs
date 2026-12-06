@@ -174,6 +174,31 @@ public class SpeedTestItem
     public int? AutoTestNodeTimeoutSeconds { get; set; }
 }
 
+/// <summary>
+///     Автовыбор лучшего сервера (R2). Хранится в <c>guiNConfig.json</c> рядом с прочими секциями.
+///     <para>
+///         <see cref="ManualIndexId" /> — узел, выбранный пользователем явно (меню «Set as default server»,
+///         WebAPI <c>select</c>). Пока такой узел есть в подписке, автовыбор его не перезаписывает;
+///         если узел исчез (обновилась подписка) — пин снимается и автовыбор работает снова.
+///     </para>
+/// </summary>
+public class AutoSelectItem
+{
+    /// <summary>Автовыбор включён. <c>null</c> трактуется как «включён» (дефолт Liberty).</summary>
+    public bool? Enabled { get; set; }
+
+    /// <summary>Узел, выбранный вручную; автовыбор его не трогает, пока узел существует.</summary>
+    public string? ManualIndexId { get; set; }
+
+    /// <summary>Узел, который поставил последний автовыбор (диагностика/идемпотентность).</summary>
+    public string? LastAutoIndexId { get; set; }
+
+    /// <summary>Причина последнего автовыбора (код из <c>BestServerSelector</c>/<c>BestServerAutoSelect</c>).</summary>
+    public string? LastAutoReason { get; set; }
+
+    public bool IsEnabled => Enabled ?? true;
+}
+
 public class RoutingBasicItem
 {
     public string DomainStrategy { get; set; }
