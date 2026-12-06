@@ -5,7 +5,7 @@
 #
 # Источник истины — packaging/srs-manifest.json (список files[]: tag, file,
 # source, sha256, size). Скрипт НИКОГДА не трогает систему: пишет только в
-# каталог комплекта (--dir) или в --dest.
+# каталог комплекта (--dir) или в --fill DEST.
 #
 # Режимы (взаимоисключающие, по умолчанию --verify):
 #   --verify        офлайн: локальные файлы существуют и совпадают с sha256
@@ -47,7 +47,8 @@ PROJECT=$(cd -- "$REPO/.." && pwd)
 
 MODE=verify
 MANIFEST="$REPO/packaging/srs-manifest.json"
-SRC_DIR="$REPO/packaging/srss"
+SRC_DIR=""
+DIR_ARG=""
 DEST_DIR=""
 TIMEOUT=20
 RETRIES=1
@@ -59,7 +60,7 @@ NET_ERROR=0
 log() { ((QUIET)) || printf '[prefetch-srss] %s\n' "$*" >&2; }
 warn() { printf '[prefetch-srss] ВНИМАНИЕ: %s\n' "$*" >&2; }
 die() { printf '[prefetch-srss] ОШИБКА: %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,48p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while (($#)); do
     case $1 in
@@ -68,7 +69,7 @@ while (($#)); do
         --update)   MODE=update; shift ;;
         --fill)     MODE=fill; DEST_DIR=${2:?--fill требует каталог}; shift 2 ;;
         --manifest) MANIFEST=${2:?--manifest требует файл}; shift 2 ;;
-        --dir)      SRC_DIR=${2:?--dir требует каталог}; shift 2 ;;
+        --dir)      DIR_ARG=${2:?--dir требует каталог}; shift 2 ;;
         --timeout)  TIMEOUT=${2:?--timeout требует секунды}; shift 2 ;;
         --retries)  RETRIES=${2:?--retries требует число}; shift 2 ;;
         --soft)     SOFT=1; shift ;;
@@ -82,6 +83,18 @@ done
 
 [[ $TIMEOUT =~ ^[0-9]+$ ]] && ((TIMEOUT > 0)) || die "--timeout: ожидается положительное число секунд"
 [[ $RETRIES =~ ^[0-9]+$ ]] || die "--retries: ожидается число"
+
+# Где лежит комплект: явный --dir, иначе packaging/srss (репозиторий), иначе
+# share/srss (распакованный дистрибутив — там файлы лежат именно так).
+if [[ -n $DIR_ARG ]]; then
+    SRC_DIR=$DIR_ARG
+elif [[ -d $REPO/packaging/srss ]]; then
+    SRC_DIR="$REPO/packaging/srss"
+elif [[ -d $REPO/share/srss ]]; then
+    SRC_DIR="$REPO/share/srss"
+else
+    SRC_DIR="$REPO/packaging/srss"
+fi
 [[ -f $MANIFEST ]] || die "нет манифеста: $MANIFEST"
 command -v jq >/dev/null || die "нужен jq (разбор manifests): установите пакет jq"
 jq -e '.files | type == "array" and length > 0' "$MANIFEST" >/dev/null 2>&1 \
