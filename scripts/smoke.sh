@@ -33,7 +33,18 @@ while (($#)); do
 done
 
 # --- Режим: распакованный дистрибутив или репозиторий ------------------------
-if [[ -x $HERE/app/v2rayN && -d $HERE/packaging ]]; then
+# 1) dist: скрипт в <dist>/scripts/ (так он лежит в архиве);
+# 2) dist: скрипт скопирован в корень дистрибутива;
+# 3) repo: <repo>/scripts/smoke.sh.
+if [[ -x $HERE/../app/v2rayN && -d $HERE/../packaging ]]; then
+    MODE=dist
+    DIST_ROOT=$(cd "$HERE/.." && pwd)
+    SCRIPTS_DIR=$HERE
+    PKG_DIR="$DIST_ROOT/packaging"
+    TOOLS_DIR="$DIST_ROOT/tools"
+    REPO_ROOT=""
+    PROJECT_ROOT=""
+elif [[ -x $HERE/app/v2rayN && -d $HERE/packaging ]]; then
     MODE=dist
     DIST_ROOT=$HERE
     SCRIPTS_DIR="$HERE/scripts"
@@ -50,7 +61,7 @@ elif [[ -d $HERE/../v2rayN && -d $HERE/../packaging ]]; then
     TOOLS_DIR="$REPO_ROOT/tools"
     DIST_ROOT=""
 else
-    printf 'smoke: не найден ни дистрибутив, ни репозиторий (запускайте из dist/ или repo/scripts/)\n' >&2
+    printf 'smoke: не найден ни дистрибутив, ни репозиторий (запускайте из dist/scripts/ или repo/scripts/)\n' >&2
     exit 2
 fi
 
