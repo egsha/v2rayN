@@ -15,10 +15,10 @@ DESTDIR-песочница (`--root`) и статические проверки
 | `app/` | публикация `v2rayN.Desktop` (Release, `linux-x64`, framework-dependent) | `dotnet publish` |
 | `bin/sing_box/` | ядро sing-box + `libcronet.so` + `LICENSE` | `~/.local/share/v2rayN/bin/sing_box` (AUR-клиент 7.25.6) |
 | `tools/` | CLI `v2rayn-ctl`, пакет `v2rayn_ctl`, MCP `v2rayn_mcp/server.py`, unittest'ы | `repo/tools/` |
-| `share/srss/` | место под SRS Liberty-«Auto» (G-07); сейчас пусто + README | `repo/packaging/srss/` (появится в G-07) |
+| `share/srss/` | офлайн-комплект SRS Liberty-«Auto» (G-07): 6 `<tag>.srs` + `NOTICE.md` + `README.md` | `repo/packaging/srss/` |
 | `share/sample/custom_routing_liberty.json` | канонический JSON Liberty-«Auto» (G-12) | `v2rayN/ServiceLib/Sample/` |
-| `packaging/` | unit, sudoers, `srs-manifest.json`, этот README | `repo/packaging/` |
-| `scripts/` | `install.sh`, `uninstall.sh`, `smoke.sh` | `repo/scripts/` |
+| `packaging/` | unit, sudoers, `srs-manifest.json` (+sha256 каждого SRS), этот README | `repo/packaging/` |
+| `scripts/` | `install.sh`, `uninstall.sh`, `smoke.sh`, `prefetch-srss.sh` | `repo/scripts/` |
 | `VERSION`, `BUILD-INFO` | версия и сведения о сборке (commit, дата, версия ядра) | `git describe` / `dotnet` |
 | `SHA256SUMS` | **внутренний** манифест всех файлов архива (пути относительные) | build-dist |
 
@@ -186,11 +186,45 @@ routing-профилю `Liberty-Auto` (шаблон — `v2rayN/ServiceLib/Sampl
 а если файла нет — подставляет remote-URL из `Global.SingboxRulesetUrl`
 (`2dust/sing-box-rules`, `ServiceLib/Global.cs:9`).
 
-Дистрибутив содержит пустой `share/srss/`; G-07 вендорит **ровно этот список** в
-`repo/packaging/srss/`, откуда `build-dist.sh` копирует файлы в архив и учитывает их в
-контрольных суммах. Согласованность манифеста с шаблоном закреплена тестом
-`SrsManifest_ListsExactlyTheRuleSetsOfTheTemplate`
-(`ServiceLib.Tests/CoreConfig/Singbox/LibertyRoutingGenerationTests.cs`).
+Дистрибутив несёт эти файлы в `share/srss/` (источник — `repo/packaging/srss/`, там же `NOTICE.md`
+с атрибуцией: `2dust/sing-box-rules`, ветка `rule-set-geosite`, собран из GPL-3.0
+`Loyalsoldier/v2ray-rules-dat`). `scripts/build-dist.sh` сверяет каждый файл с
+`packaging/srs-manifest.json` (`files[].sha256`, `files[].size`) и падает при расхождении, поэтому
+в архив не может уехать непроверенный комплект. Согласованность манифеста с шаблоном закреплена
+тестом `SrsManifest_ListsExactlyTheRuleSetsOfTheTemplate`
+(`ServiceLib.Tests/CoreConfig/Singbox/LibertyRoutingGenerationTests.cs`), а целостность комплекта и
+офлайн-поведение генератора — тестами `LibertySrsOfflineTests` в том же каталоге.
+
+### 7.1. Куда файлы попадают при установке (G-07)
+
+`install.sh` раскладывает комплект в `~/.local/share/v2rayN-Liberty/bin/srss/` — ровно туда, куда
+смотрит `Utils.GetBinPath("srss")` (`StartupPath()` на Linux = `DataHome` = `~/.local/share/v2rayN-Liberty`).
+Существующие файлы не перетираются: их мог обновить сам клиент (GeoFiles-update). Список
+разложенных файлов пишется в `install-state.json` → `seededSrss`, и `uninstall.sh` удаляет ровно их
+(добавленные клиентом правила остаются — это данные приложения). Без комплекта генератор ставит
+`remote`-rule_set с `http_client` на `detour = proxy`, то есть до первого подключения «Auto»
+работает как «всё через VPN» — именно этот дефект G-07 и закрывается.
+
+### 7.2. Проверка и обновление правил при эксплуатации
+
+```bash
+# офлайн: локальные файлы на месте и совпадают с манифестом (сеть не нужна)
+repo/scripts/prefetch-srss.sh --verify
+
+# только чтение: что изменилось на источнике (HTTP 200 + sha256), ничего не меняет
+repo/scripts/prefetch-srss.sh --check        # код 3 = источник разошёлся с манифестом
+
+# обновить комплект и переписать sha256/размеры в packaging/srs-manifest.json
+repo/scripts/prefetch-srss.sh --update
+
+# резерв при установке: догрузить недостающее в каталог данных (без сети — пропуск)
+sudo scripts/install.sh --prefetch-srss
+```
+
+`--check/--update` ходят в сеть только на чтение публичных правил; при недоступности сети
+`install.sh --prefetch-srss` печатает предупреждение и **не** ломает установку (exit 0), потому что
+комплект уже лежит в дистрибутиве. Штатное обновление правил в эксплуатации — GeoFiles-update
+самого клиента; `prefetch-srss.sh` нужен для офлайн-установок и для пересборки дистрибутива.
 
 ## 8. Smoke-check без установки (обязателен перед W11)
 

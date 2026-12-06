@@ -7,6 +7,7 @@
 #   /etc/systemd/system/v2rayn-core.service
 #   /etc/sudoers.d/90-v2rayn-liberty
 #   /usr/local/bin/v2rayn-ctl
+#   ~/.local/share/v2rayN-Liberty/bin/srss/<файлы из seededSrss>   (G-07)
 #   ~/.local/state/v2rayN-Liberty/install-state.json
 #
 # и восстанавливает файлы, которые были перезаписаны при установке, из
@@ -164,6 +165,17 @@ if [[ -f $INSTALL_STATE ]]; then
         | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/' | head -n 1 || true)
 fi
 
+# G-07: список файлов SRS, разложенных install'ом, читается ДО удаления состояния —
+# позже install-state.json уже удалён, и удалять было бы нечего.
+SRS_RUNTIME_DIR="$DATA_DIR/bin/srss"
+SEEDED_SRS_FROM_STATE=()
+if [[ -f $INSTALL_STATE ]]; then
+    while IFS= read -r srs_name; do
+        [[ -n $srs_name ]] && SEEDED_SRS_FROM_STATE+=("$srs_name")
+    done < <(sed -n '/"seededSrss"/,/]/p' "$INSTALL_STATE" \
+        | grep -o '"[^"]*\.srs"' | tr -d '"' || true)
+fi
+
 printf '=== v2rayN-Liberty: удаление ===\n'
 if ((DRY_RUN)); then
     printf 'режим:        DRY-RUN (ничего не меняется, root не требуется)\n'
@@ -258,6 +270,30 @@ if [[ -e $INSTALL_STATE ]]; then
     do_or_plan "удалить $INSTALL_STATE" rm -f "$INSTALL_STATE"
 else
     note "нет $INSTALL_STATE — пропуск"
+fi
+
+# --- 2b. Офлайн-комплект SRS (G-07) -----------------------------------------
+# Удаляются ровно файлы, которые разложил install (install-state.json → seededSrss).
+# Правила, догруженные самим клиентом (GeoFiles-update), не трогаются: они часть
+# данных приложения.
+section "2b. Комплект SRS (G-07)"
+remove_seeded_srss() {
+    local name
+    for name in "$@"; do
+        rm -f "$SRS_RUNTIME_DIR/$name"
+    done
+    rmdir "$SRS_RUNTIME_DIR" 2>/dev/null || true
+    rmdir "$DATA_DIR/bin" 2>/dev/null || true
+    # Каталог данных создаёт установщик (bin/srss); если приложение им ещё не
+    # пользовалось и он пуст — убираем и его, чтобы не оставался пустой след.
+    rmdir "$DATA_DIR" 2>/dev/null || true
+}
+if ((${#SEEDED_SRS_FROM_STATE[@]})); then
+    note "разложено install'ом: ${#SEEDED_SRS_FROM_STATE[@]} файл(ов) в $SRS_RUNTIME_DIR"
+    do_or_plan "удалить $SRS_RUNTIME_DIR/{${#SEEDED_SRS_FROM_STATE[@]} файлов, разложенных install}" \
+        remove_seeded_srss "${SEEDED_SRS_FROM_STATE[@]}"
+else
+    note "комплект SRS install'ом не раскладывался (или состояние уже удалено) — пропуск"
 fi
 
 systemd_reload() {

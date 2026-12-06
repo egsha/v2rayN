@@ -122,11 +122,32 @@ check "A13: в бэкапе старое дерево /opt" grep -q '0.0.0-old' 
 STATE_A="$SB_A/home/$(id -un)/.local/state/v2rayN-Liberty/install-state.json"
 check "A14: install-state.json валиден" python3 -m json.tool "$STATE_A"
 
+# --- A. G-07: офлайн-комплект SRS разложен в каталог данных ------------------
+SRS_DIR_A="$SB_A/home/$(id -un)/.local/share/v2rayN-Liberty/bin/srss"
+SRS_EXPECTED=$(find "$SOURCE/share/srss" -maxdepth 1 -type f -name '*.srs' | wc -l)
+SRS_INSTALLED=$(find "$SRS_DIR_A" -maxdepth 1 -type f -name '*.srs' 2>/dev/null | wc -l)
+check "A15: SRS разложены в <данные>/bin/srss ($SRS_EXPECTED файлов)" \
+    test "$SRS_INSTALLED" = "$SRS_EXPECTED"
+check "A16: sha256 разложенных SRS совпадают с дистрибутивом" \
+    cmp -s "$SOURCE/share/srss/geosite-category-ru.srs" "$SRS_DIR_A/geosite-category-ru.srs"
+check "A17: install-state.json содержит seededSrss" \
+    grep -q '"seededSrss"' "$STATE_A"
+SRS_STATE_COUNT=$(sed -n '/"seededSrss"/,/]/p' "$STATE_A" | grep -c '\.srs"' || true)
+check "A18: в состоянии перечислены все $SRS_EXPECTED разложенных файлов" \
+    test "$SRS_STATE_COUNT" = "$SRS_EXPECTED"
+
 AFTER_FIRST=$(tree_hash "$SB_A")
-expect "A15: повторный install (идемпотентность)" install_sb "$SB_A"
+SRS_AFTER_FIRST=$(find "$SRS_DIR_A" -type f -name '*.srs' -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum)
+# Файл, которого нет в дистрибутиве: его мог положить сам клиент (GeoFiles-update).
+printf 'SRS\x01user' > "$SRS_DIR_A/geosite-user-added.srs"
+expect "A19: повторный install (идемпотентность)" install_sb "$SB_A"
 AFTER_SECOND=$(tree_hash "$SB_A")
-check "A16: содержимое после повторного install не изменилось" \
+check "A20: содержимое после повторного install не изменилось" \
     test "$AFTER_FIRST" = "$AFTER_SECOND"
+SRS_AFTER_SECOND=$(find "$SRS_DIR_A" -type f -name '*.srs' ! -name 'geosite-user-added.srs' \
+    -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum)
+check "A21: повторный install не перетёр локальный комплект" \
+    test "$SRS_AFTER_FIRST" = "$SRS_AFTER_SECOND"
 
 # --- B. Uninstall: восстановление бэкапов ------------------------------------
 expect "B1: uninstall (восстановление бэкапов)" uninstall_sb "$SB_A"
@@ -138,6 +159,9 @@ check "B4: CLI восстановлен" grep -q 'PRE-INSTALL CLI' "$SB_A/usr/lo
 check "B5: старое дерево /opt восстановлено" grep -q '0.0.0-old' "$SB_A/opt/v2rayn-liberty/VERSION"
 check "B6: install-state.json удалён" test ! -e "$STATE_A"
 check "B7: состояние совпадает с pre-install" test "$(tree_hash "$SB_A")" = "$BEFORE_A"
+check "B8: разложенный install'ом комплект SRS удалён" test ! -e "$SRS_DIR_A/geosite-category-ru.srs"
+check "B9: файл, добавленный клиентом (GeoFiles-update), сохранён" \
+    test -f "$SRS_DIR_A/geosite-user-added.srs"
 
 # --- C. Откат при сбое на середине -------------------------------------------
 SB_C=$(mktemp -d)
@@ -161,9 +185,16 @@ check "D3: /opt/v2rayn-liberty удалён" test ! -e "$SB_D/opt/v2rayn-liberty
 check "D4: unit удалён" test ! -e "$SB_D/etc/systemd/system/v2rayn-core.service"
 check "D5: sudoers удалён" test ! -e "$SB_D/etc/sudoers.d/90-v2rayn-liberty"
 check "D6: CLI удалён" test ! -e "$SB_D/usr/local/bin/v2rayn-ctl"
-check "D7: данные приложения не создавались" test ! -e "$SB_D/home/$(id -un)/.local/share/v2rayN-Liberty"
+check "D7: каталог данных не остался (кроме удалённого комплекта SRS)" \
+    test ! -e "$SB_D/home/$(id -un)/.local/share/v2rayN-Liberty"
+# Откат при сбое не должен оставлять разложенный комплект SRS.
+SB_E=$(mktemp -d)
+expect_fail "E1: сбой на шаге after-srss → ненулевой код" \
+    env V2RAYN_INSTALL_FAIL_AT=after-srss bash "$SCRIPTS_DIR/install.sh" --root "$SB_E" --source "$SOURCE"
+check "E2: после отката комплект SRS не остался" \
+    test ! -e "$SB_E/home/$(id -un)/.local/share/v2rayN-Liberty/bin/srss"
 
-rm -rf "$SB_A" "$SB_C" "$SB_D"
+rm -rf "$SB_A" "$SB_C" "$SB_D" "$SB_E"
 
 printf '\n %-3s %-6s %s\n' "№" "статус" "проверка"
 printf ' %s\n' "------------------------------------------------------------"

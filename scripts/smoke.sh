@@ -118,7 +118,7 @@ printf '=== smoke: v2rayN-Liberty (%s, %s) ===\n' "$MODE" "${DIST_ROOT:-$REPO_RO
 [[ -n $ROOT_PREFIX ]] && printf 'песочница установки: %s\n' "$ROOT_PREFIX"
 
 # --- 1. Скрипты --------------------------------------------------------------
-for script in install.sh uninstall.sh build-dist.sh smoke.sh; do
+for script in install.sh uninstall.sh build-dist.sh smoke.sh prefetch-srss.sh; do
     if [[ -f $SCRIPTS_DIR/$script ]]; then
         run_check "bash -n $script" bash -n "$SCRIPTS_DIR/$script"
     else
@@ -132,6 +132,34 @@ check_file "$PKG_DIR/sudoers.d/90-v2rayn-liberty" "packaging/sudoers.d/90-v2rayn
 check_file "$PKG_DIR/README.md" "packaging/README.md"
 check_file "$PKG_DIR/srs-manifest.json" "packaging/srs-manifest.json"
 run_check "srs-manifest.json — валидный JSON" check_json "$PKG_DIR/srs-manifest.json"
+
+# --- 2b. Офлайн-комплект SRS (G-07) -----------------------------------------
+if [[ $MODE == dist ]]; then
+    SRS_KIT="$DIST_ROOT/share/srss"
+else
+    SRS_KIT="$PKG_DIR/srss"
+fi
+check_srs_kit() {
+    local manifest=$PKG_DIR/srs-manifest.json kit=$SRS_KIT file sha path count=0
+    [[ -f $manifest ]] || { printf 'нет манифеста: %s\n' "$manifest"; return 1; }
+    command -v jq >/dev/null || { printf 'нужен jq для сверки sha256\n'; return 2; }
+    while IFS=$'\t' read -r file sha; do
+        [[ -n $file ]] || continue
+        path="$kit/$file"
+        [[ -f $path ]] || { printf 'нет файла комплекта: %s\n' "$path"; return 1; }
+        if [[ -n $sha && $(sha256sum "$path" | cut -d' ' -f1) != "$sha" ]]; then
+            printf 'sha256 не совпал: %s\n' "$file"
+            return 1
+        fi
+        [[ $(head -c 3 "$path") == SRS ]] || { printf 'не rule-set (нет магии SRS): %s\n' "$file"; return 1; }
+        count=$((count + 1))
+    done < <(jq -r '.files[] | [.file, (.sha256 // "")] | @tsv' "$manifest")
+    ((count > 0)) || { printf 'манифест не объявляет файлов\n'; return 1; }
+    printf '%s файлов, sha256 и SRS-формат OK\n' "$count"
+}
+run_check "SRS: комплект совпадает с манифестом (G-07)" check_srs_kit
+run_check "SRS: prefetch-srss.sh --verify" "$SCRIPTS_DIR/prefetch-srss.sh" \
+    --verify --quiet --dir "$SRS_KIT" --manifest "$PKG_DIR/srs-manifest.json"
 
 # --- 3. Unit -----------------------------------------------------------------
 UNIT="$PKG_DIR/v2rayn-core.service"
@@ -262,7 +290,9 @@ if [[ $MODE == repo ]]; then
                 '/tools/v2rayn-ctl' '/tools/v2rayn_mcp/server.py' \
                 '/packaging/v2rayn-core.service' '/packaging/sudoers.d/90-v2rayn-liberty' \
                 '/share/sample/custom_routing_liberty.json' '/share/srss/' \
+                '/share/srss/geosite-category-ru.srs' '/share/srss/geosite-private.srs' \
                 '/scripts/install.sh' '/scripts/uninstall.sh' '/scripts/smoke.sh' \
+                '/scripts/prefetch-srss.sh' \
                 '/VERSION' '/SHA256SUMS'; do
                 if ! grep -q -- "$entry\$" <<<"$listing"; then
                     printf 'нет в архиве: %s\n' "$entry"

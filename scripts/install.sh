@@ -26,10 +26,18 @@
 #                    (по умолчанию SUDO_USER, иначе текущий пользователь)
 #   --root DIR       DESTDIR-песочница: все пути с префиксом DIR, systemd не трогается
 #                    (для проверки идемпотентности/отката без установки в систему)
+#   --no-seed-srss   не раскладывать офлайн-комплект SRS (G-07) в <данные>/bin/srss
+#   --prefetch-srss  после установки догрузить недостающие/обновлённые SRS из сети
+#                    (резерв; без сети — предупреждение, установка не ломается)
 #   -h, --help
 #
+# SRS Liberty-«Auto» (G-07): дистрибутив несёт share/srss/*.srs; install кладёт их в
+#   ~/.local/share/v2rayN-Liberty/bin/srss/ — ровно туда, куда смотрит
+#   SingboxRulesetService (Utils.GetBinPath("srss")). Существующие файлы не
+#   перетираются: их мог обновить сам клиент (GeoFiles-update).
+#
 # Тестовый предохранитель отката (только вместе с --root):
-#   V2RAYN_INSTALL_FAIL_AT=after-app|after-unit|after-sudoers|after-cli
+#   V2RAYN_INSTALL_FAIL_AT=after-app|after-unit|after-sudoers|after-cli|after-srss
 # =============================================================================
 set -Eeuo pipefail
 
@@ -56,6 +64,11 @@ APP_INSTALLED=0
 UNIT_INSTALLED=0
 SUDOERS_INSTALLED=0
 CLI_INSTALLED=0
+SEED_SRSS=1
+PREFETCH_SRSS=0
+SEEDED_SRS=()
+PREVIOUS_SEEDED_SRS=()
+SRS_PREEXISTING=""
 declare -A PREEXISTING=()
 
 die() { printf '[install] ОШИБКА: %s\n' "$*" >&2; exit 1; }
@@ -71,7 +84,7 @@ plan_or() {
         "$@"
     fi
 }
-usage() { sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,48p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while (($#)); do
     case $1 in
@@ -79,6 +92,8 @@ while (($#)); do
         --source)  SOURCE=${2:?--source требует каталог}; shift 2 ;;
         --user)    TARGET_USER=${2:?--user требует имя}; shift 2 ;;
         --root)    ROOT_PREFIX=${2:?--root требует каталог}; shift 2 ;;
+        --no-seed-srss)   SEED_SRSS=0; shift ;;
+        --prefetch-srss)  PREFETCH_SRSS=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "неизвестный аргумент: $1 (см. --help)" ;;
     esac
@@ -112,14 +127,20 @@ R_APP="$ROOT_PREFIX$APP_DIR"
 R_UNIT="$ROOT_PREFIX$UNIT_PATH"
 R_SUDOERS="$ROOT_PREFIX$SUDOERS_PATH"
 R_CLI="$ROOT_PREFIX$CLI_PATH"
+DATA_DIR="$ROOT_PREFIX$TARGET_HOME/.local/share/$DATA_DIR_NAME"
+SRS_RUNTIME_DIR="$DATA_DIR/bin/srss"
 STATE_DIR="$ROOT_PREFIX$TARGET_HOME/.local/state/$DATA_DIR_NAME"
 BACKUP_ROOT="$STATE_DIR/backups"
 BACKUP_DIR="$BACKUP_ROOT/$(date -u +%Y%m%dT%H%M%SZ)"
 [[ -e $BACKUP_DIR ]] && BACKUP_DIR="$BACKUP_DIR-$$"
 
 OWN=()
+DATA_OWN=()
 if [[ -z $ROOT_PREFIX ]]; then
     OWN=(-o root -g root)
+    # Данные приложения принадлежат пользователю (unit работает под ним), поэтому
+    # разложенный install'ом комплект SRS тоже должен быть его.
+    DATA_OWN=(-o "$TARGET_USER" -g "$TARGET_GROUP")
 fi
 
 # --- 2. Дистрибутив ---------------------------------------------------------
@@ -134,19 +155,27 @@ is_dist_root() {
 }
 
 resolve_source() {
-    local candidate
+    local candidate latest
     if [[ -n $SOURCE ]]; then
         is_dist_root "$SOURCE" || die "в --source нет полного дистрибутива: $SOURCE"
         SOURCE=$(cd "$SOURCE" && pwd)
         return 0
     fi
-    for candidate in "$HERE" "$HERE/.." "$HERE/../.." "$HERE"/../../dist/stage/v2rayn-liberty-*; do
+    for candidate in "$HERE" "$HERE/.." "$HERE/../.."; do
         [[ -d $candidate ]] || continue
         if is_dist_root "$candidate"; then
             SOURCE=$(cd "$candidate" && pwd)
             return 0
         fi
     done
+    # Несколько распакованных/собранных версий в dist/stage: берём самую новую,
+    # иначе устаревший staging-каталог мог бы заслонить свежую сборку.
+    latest=$(find "$HERE/../../dist/stage" -mindepth 1 -maxdepth 1 -type d \
+        -name 'v2rayn-liberty-*' -printf '%f\n' 2>/dev/null | LC_ALL=C sort -V | tail -n 1)
+    if [[ -n $latest ]] && is_dist_root "$HERE/../../dist/stage/$latest"; then
+        SOURCE=$(cd "$HERE/../../dist/stage/$latest" && pwd)
+        return 0
+    fi
     die "дистрибутив не найден. Соберите его: scripts/build-dist.sh, либо укажите --source <каталог>"
 }
 resolve_source
@@ -182,6 +211,38 @@ validate_payload() {
     VERSION=$(head -n 1 "$SOURCE/VERSION" | tr -d '[:space:]')
     [[ -n $VERSION ]] || die "пустой VERSION в дистрибутиве"
 }
+
+# G-07: офлайн-комплект SRS. Дистрибутив обязан нести ровно те файлы, что объявлены
+# в packaging/srs-manifest.json, и с теми же sha256 — иначе «Auto» на холодном старте
+# уйдёт в remote-загрузку через proxy (ровно тот дефект, который закрывает G-07).
+validate_srss() {
+    local manifest=$SOURCE/packaging/srs-manifest.json
+    local src=$SOURCE/share/srss file sha path declared=0
+    if [[ ! -f $manifest ]]; then
+        note "SRS:     манифеста srs-manifest.json нет — проверка комплекта пропущена"
+        return 0
+    fi
+    if ! command -v jq >/dev/null; then
+        declared=$(grep -c '"file"' "$manifest" || true)
+        local present
+        present=$(find "$src" -maxdepth 1 -type f -name '*.srs' 2>/dev/null | wc -l)
+        ((present >= declared)) \
+            || die "в share/srss неполный комплект SRS: $present из $declared (jq не найден — проверено по количеству)"
+        note "SRS:     $present файлов в share/srss (jq нет: sha256 не проверялись)"
+        return 0
+    fi
+    while IFS=$'\t' read -r file sha; do
+        [[ -n $file ]] || continue
+        path="$src/$file"
+        [[ -f $path ]] || die "нет SRS из манифеста: share/srss/$file (комплект G-07 неполный)"
+        if [[ -n $sha && $(sha256sum "$path" | cut -d' ' -f1) != "$sha" ]]; then
+            die "sha256 не совпал с манифестом: share/srss/$file"
+        fi
+        declared=$((declared + 1))
+    done < <(jq -r '.files[] | [.file, (.sha256 // "")] | @tsv' "$manifest")
+    ((declared > 0)) || die "srs-manifest.json не объявляет ни одного файла (G-07)"
+    note "SRS:     $declared файлов в share/srss, sha256 совпадают с манифестом"
+}
 validate_payload
 
 CORE_VERSION=$("$SOURCE/bin/sing_box/sing-box" version 2>/dev/null | head -n 1 || true)
@@ -207,7 +268,8 @@ note "ядро:     $CORE_VERSION (bin/sing_box/sing-box)"
 note "unit:     ровно один ExecStart → $APP_DIR/bin/sing_box/sing-box"
 note "sudoers:  visudo -cf — parsed OK"
 note "tools:    CLI + MCP + unittest'ы"
-note "share:    sample/custom_routing_liberty.json (G-12), srss/ ($(find "$SOURCE/share/srss" -name '*.srs' | wc -l) .srs, G-07)"
+note "share:    sample/custom_routing_liberty.json (G-12)"
+validate_srss
 
 # --- 4. Откат при сбое ------------------------------------------------------
 # Определён до бэкапов: сбой на любом шаге (включая перемещение старого /opt)
@@ -257,6 +319,15 @@ on_error() {
     ((UNIT_INSTALLED)) && restore_or_remove "$R_UNIT" "$UNIT_PATH"
     ((SUDOERS_INSTALLED)) && restore_or_remove "$R_SUDOERS" "$SUDOERS_PATH"
     ((CLI_INSTALLED)) && restore_or_remove "$R_CLI" "$CLI_PATH"
+    if ((${#SEEDED_SRS[@]})); then
+        local srs_name
+        for srs_name in "${SEEDED_SRS[@]}"; do
+            rm -f "$SRS_RUNTIME_DIR/$srs_name"
+        done
+        rmdir "$SRS_RUNTIME_DIR" 2>/dev/null || true
+        rmdir "$DATA_DIR/bin" 2>/dev/null || true
+        printf '  [rollback] удалён разложенный комплект SRS (%s файлов)\n' "${#SEEDED_SRS[@]}" >&2
+    fi
     systemd_reload
     if [[ -n $BACKUP_DIR ]]; then
         printf '[install] откат завершён. Бэкапы сохранены: %s\n' "$BACKUP_DIR" >&2
@@ -286,6 +357,16 @@ if [[ -f $STATE_DIR/install-state.json ]]; then
         FIRST_BACKUP_KNOWN=1
     fi
     [[ $FIRST_BACKUP_KNOWN == 1 ]] && note "первый бэкап (для uninstall): ${FIRST_BACKUP_DIR:-нет}"
+fi
+
+# Что уже разложено предыдущими установками (нужно, чтобы повторный install не
+# «забыл» файлы комплекта SRS и uninstall потом удалил весь комплект).
+PREVIOUS_SEEDED_SRS=()
+if [[ -f $STATE_DIR/install-state.json ]]; then
+    while IFS= read -r srs_name; do
+        [[ -n $srs_name ]] && PREVIOUS_SEEDED_SRS+=("$srs_name")
+    done < <(sed -n '/"seededSrss"/,/]/p' "$STATE_DIR/install-state.json" \
+        | grep -o '"[^"]*\.srs"' | tr -d '"' || true)
 fi
 
 backup_file() {
@@ -387,6 +468,92 @@ failpoint() {
     return 1
 }
 
+# --- 6a. Офлайн-комплект SRS (G-07) -----------------------------------------
+# Файлы кладутся туда, куда смотрит SingboxRulesetService: Utils.GetBinPath("srss")
+# = <StartupPath>/bin/srss, а StartupPath на Linux — ~/.local/share/v2rayN-Liberty
+# (DataHome, D5/G-04). Без них «Auto» на первом запуске скачивает SRS через
+# detour=proxy, т.е. ровно то, чего быть не должно.
+snapshot_srss() {
+    SRS_PREEXISTING=""
+    [[ -d $SRS_RUNTIME_DIR ]] || return 0
+    SRS_PREEXISTING=$(find "$SRS_RUNTIME_DIR" -maxdepth 1 -type f -name '*.srs' -printf '%f\n' 2>/dev/null \
+        | LC_ALL=C sort || true)
+}
+
+seed_srss() {
+    local src="$SOURCE/share/srss" f name target added=0 kept=0
+    local -a files=()
+    if [[ ! -d $src ]]; then
+        note "SRS:     share/srss нет в дистрибутиве — локальных правил не будет"
+        return 0
+    fi
+    while IFS= read -r -d '' f; do files+=("$f"); done \
+        < <(find "$src" -maxdepth 1 -type f -name '*.srs' -print0 2>/dev/null | LC_ALL=C sort -z)
+    if ((${#files[@]} == 0)); then
+        note "SRS:     share/srss пуст — маршрутизация пойдёт remote-загрузкой через proxy"
+        return 0
+    fi
+    install -d -m 0755 "${DATA_OWN[@]}" "$SRS_RUNTIME_DIR"
+    for f in "${files[@]}"; do
+        name=$(basename "$f")
+        target="$SRS_RUNTIME_DIR/$name"
+        # Не перетираем существующий файл: клиент мог обновить правила сам
+        # (GeoFiles-update), и его копия может быть свежее дистрибутивной.
+        if [[ -f $target ]]; then
+            kept=$((kept + 1))
+            continue
+        fi
+        install -m 0644 "${DATA_OWN[@]}" "$f" "$target"
+        added=$((added + 1))
+    done
+    # Список фиксируется сразу: если сбой случится на следующем шаге, откат
+    # (on_error) удалит ровно разложенные install'ом файлы.
+    collect_seeded_srss
+    note "SRS:     $added файлов → $SRS_RUNTIME_DIR (уже было, не перетёрто: $kept)"
+}
+
+prefetch_srss() {
+    local script="$SOURCE/scripts/prefetch-srss.sh"
+    if [[ ! -f $script ]]; then
+        note "--prefetch-srss: в дистрибутиве нет scripts/prefetch-srss.sh — пропуск"
+        return 0
+    fi
+    if ! command -v curl >/dev/null; then
+        note "--prefetch-srss: curl не найден — пропуск догрузки"
+        return 0
+    fi
+    note "--prefetch-srss: догрузка/обновление SRS (сеть не обязательна)"
+    bash "$script" --fill "$SRS_RUNTIME_DIR" \
+        --manifest "$SOURCE/packaging/srs-manifest.json" \
+        --dir "$SOURCE/share/srss" --soft --timeout 20 --retries 1 \
+        || printf '  [install] догрузка SRS не удалась — используется комплект из дистрибутива\n' >&2
+    collect_seeded_srss
+    return 0
+}
+
+collect_seeded_srss() {
+    SEEDED_SRS=()
+    [[ -d $SRS_RUNTIME_DIR ]] || return 0
+    local -A known=()
+    local name
+    # Разложенное предыдущими установками остаётся «нашим»: повторный install не
+    # создаёт файлов заново, но uninstall обязан удалить весь комплект, а не
+    # только файлы последнего запуска.
+    for name in "${PREVIOUS_SEEDED_SRS[@]}"; do
+        [[ -f $SRS_RUNTIME_DIR/$name ]] || continue
+        known["$name"]=1
+        SEEDED_SRS+=("$name")
+    done
+    while IFS= read -r name; do
+        [[ -n $name ]] && known["$name"]=1
+    done <<<"$SRS_PREEXISTING"
+    while IFS= read -r name; do
+        [[ -n $name ]] || continue
+        [[ -n ${known[$name]:-} ]] && continue
+        SEEDED_SRS+=("$name")
+    done < <(find "$SRS_RUNTIME_DIR" -maxdepth 1 -type f -name '*.srs' -printf '%f\n' | LC_ALL=C sort)
+}
+
 section "3. Установка"
 plan_or "приложение + ядро + tools + share + packaging → $R_APP" install_app_tree
 failpoint after-app
@@ -399,6 +566,19 @@ failpoint after-sudoers
 
 plan_or "CLI-обёртка → $CLI_PATH" install_cli
 failpoint after-cli
+
+# G-07: офлайн-комплект правил в каталог данных пользователя.
+snapshot_srss
+if ((SEED_SRSS)); then
+    plan_or "SRS Liberty-«Auto» (G-07) → $SRS_RUNTIME_DIR" seed_srss
+else
+    note "SRS:     раскладка офлайн-комплекта отключена (--no-seed-srss)"
+fi
+if ((PREFETCH_SRSS)); then
+    plan_or "догрузка/обновление SRS из сети (резерв; без сети — пропуск)" prefetch_srss
+fi
+collect_seeded_srss
+failpoint after-srss
 
 plan_or "systemctl daemon-reload (юнит не включается и не запускается)" systemd_reload
 
@@ -422,6 +602,20 @@ write_state() {
         printf '    "cli": "%s",\n' "$CLI_PATH"
         printf '    "mcp": "%s/tools/v2rayn_mcp/server.py"\n' "$APP_DIR"
         printf '  },\n'
+        printf '  "srsRuntimeDir": "%s/bin/srss",\n' "$DATA_DIR"
+        printf '  "seededSrss": ['
+        local srs_first=1 srs_name
+        for srs_name in "${SEEDED_SRS[@]}"; do
+            if ((srs_first)); then
+                srs_first=0
+                printf '\n'
+            else
+                printf ',\n'
+            fi
+            printf '    "%s"' "$srs_name"
+        done
+        ((srs_first)) || printf '\n  '
+        printf '],\n'
         printf '  "backedUpBeforeInstall": ['
         for rel in "${!PREEXISTING[@]}"; do
             if ((first)); then
@@ -452,7 +646,14 @@ printf '  unit:       %s (НЕ включён: enable/start — W11/W12)\n' "$UN
 printf '  sudoers:    %s (0440 root:root, visudo -cf OK)\n' "$SUDOERS_PATH"
 printf '  CLI:        %s\n' "$CLI_PATH"
 printf '  MCP:        %s/tools/v2rayn_mcp/server.py\n' "$APP_DIR"
+if ((DRY_RUN)); then
+    printf '  SRS:        %s файлов из дистрибутива → %s/bin/srss (G-07, офлайн)\n' \
+        "$(find "$SOURCE/share/srss" -maxdepth 1 -type f -name '*.srs' | wc -l)" "$DATA_DIR"
+elif ((SEED_SRSS)); then
+    printf '  SRS:        %s файлов в %s/bin/srss (G-07: локально, сеть не нужна)\n' \
+        "${#SEEDED_SRS[@]}" "$DATA_DIR"
+fi
 printf '  бэкап:      %s\n' "$BACKUP_DIR"
-printf '  данные:     %s/.local/share/%s (не создаётся install; без --purge uninstall не трогает)\n' \
-    "$TARGET_HOME" "$DATA_DIR_NAME"
+printf '  данные:     %s (install создаёт только bin/srss; остальное — приложение)\n' "$DATA_DIR"
+printf '  удаление:   %s/scripts/uninstall.sh (комплект SRS удаляется им же; данные — только с --purge)\n' "$APP_DIR"
 printf '\n  проверка:   %s/scripts/smoke.sh  (из дистрибутива)\n' "$APP_DIR"

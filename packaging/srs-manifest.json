@@ -1,49 +1,90 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "profile": "Liberty-Auto",
   "generatedBy": "W06-F2 (G-12)",
+  "vendoredBy": "W08-F (G-07)",
   "template": "v2rayN/ServiceLib/Sample/custom_routing_liberty.json",
   "consumer": "W08 (вендоринг SRS в <bin>/srss/)",
   "cacheDir": "<bin>/srss",
   "urlTemplate": "https://raw.githubusercontent.com/2dust/sing-box-rules/rule-set-{source}/{tag}.srs",
   "format": "binary",
-  "httpCheck": "НЕ выполнялась: в G-12 сеть машины не трогаем. Проверить HTTP при сборке W08 (каждый файл из files[] должен отдавать 200 и непустой .srs).",
+  "formatMagic": "SRS",
+  "httpCheck": "Выполнена 2026-12-06T22:07:45Z (W08-F): все 6 файлов отдают HTTP 200 и непустой размер; источник — 2dust/sing-box-rules (значение Global.SingboxRulesetUrl по умолчанию).",
+  "vendoredAt": "2026-12-06T22:07:45Z",
+  "vendoredSource": {
+    "repo": "2dust/sing-box-rules",
+    "branch": "rule-set-geosite",
+    "commitAtFetch": "cce0f5599c70013ac6daea17f7d11bb289d057a1",
+    "commitDate": "2026-12-06T06:00:11Z",
+    "upstreamOf": "Loyalsoldier/v2ray-rules-dat (GPL-3.0)",
+    "mirrors": [
+      {
+        "note": "Russia-пресет приложения (Global.SingboxRulesetSources[1]) отдаёт те же файлы байт-в-байт",
+        "urlTemplate": "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-{source}/{tag}.srs",
+        "identicalSha256": true
+      }
+    ]
+  },
   "files": [
     {
       "tag": "geosite-category-bank-ru",
       "file": "geosite-category-bank-ru.srs",
       "source": "geosite",
-      "usedBy": "Liberty-Auto: банки РФ → direct"
+      "usedBy": "Liberty-Auto: банки РФ → direct",
+      "vendored": true,
+      "httpStatus": 200,
+      "size": 2843,
+      "sha256": "446cbe31bdf160390c3a2ab17cb14ee73b224fdd6513c5c39e298bc947581ae5"
     },
     {
       "tag": "geosite-category-gov-ru",
       "file": "geosite-category-gov-ru.srs",
       "source": "geosite",
-      "usedBy": "Liberty-Auto: госуслуги РФ → direct"
+      "usedBy": "Liberty-Auto: госуслуги РФ → direct",
+      "vendored": true,
+      "httpStatus": 200,
+      "size": 3070,
+      "sha256": "437219e2e1488a2eefa1d7b796f4e375c22217d6991d886f6d37b0d1257b2fd2"
     },
     {
       "tag": "geosite-category-ru",
       "file": "geosite-category-ru.srs",
       "source": "geosite",
-      "usedBy": "Liberty-Auto: RU-геосайты → direct"
+      "usedBy": "Liberty-Auto: RU-геосайты → direct",
+      "vendored": true,
+      "httpStatus": 200,
+      "size": 9245,
+      "sha256": "8633c4fbff17d2224d709a0d1589e1a447b4cb253bce0dc8044c49027cba6baa"
     },
     {
       "tag": "geosite-private",
       "file": "geosite-private.srs",
       "source": "geosite",
-      "usedBy": "Liberty-Auto: локальные домены → direct"
+      "usedBy": "Liberty-Auto: локальные домены → direct",
+      "vendored": true,
+      "httpStatus": 200,
+      "size": 788,
+      "sha256": "43030dcf87e601d490c03b7e7db768eab71b188643bccf9c568c9ab976d0d4f6"
     },
     {
       "tag": "geosite-vk",
       "file": "geosite-vk.srs",
       "source": "geosite",
-      "usedBy": "Liberty-Auto: VK → direct"
+      "usedBy": "Liberty-Auto: VK → direct",
+      "vendored": true,
+      "httpStatus": 200,
+      "size": 502,
+      "sha256": "79bfed5c5d78f6257edaefcd3a7bbe3605563916daba66bd64ad43073136033d"
     },
     {
       "tag": "geosite-yandex",
       "file": "geosite-yandex.srs",
       "source": "geosite",
-      "usedBy": "Liberty-Auto: Яндекс → direct"
+      "usedBy": "Liberty-Auto: Яндекс → direct",
+      "vendored": true,
+      "httpStatus": 200,
+      "size": 1465,
+      "sha256": "7cd65cb1e2d93c53a29099176b67be48c3494ef7cd65b51775a8c965f9badb85"
     }
   ],
   "notRequired": [

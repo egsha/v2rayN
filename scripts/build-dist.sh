@@ -114,22 +114,42 @@ cp -a "$REPO/tools/." "$STAGE/tools/"
 find "$STAGE/tools" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$STAGE/tools" -name '*.pyc' -delete
 
-# SRS Liberty-«Auto»: источник — packaging/srss/ (G-07). На W08 каталога ещё нет,
-# поэтому в архиве остаётся пустой share/srss/ + README: G-07 добавляет только файлы,
-# механизм контрольных сумм менять не нужно.
+# SRS Liberty-«Auto»: источник — packaging/srss/ (G-07). Файлы обязаны совпадать с
+# packaging/srs-manifest.json (sha256), иначе архив уедет с правилами, которые никто
+# не проверял — «Auto» на холодном старте снова полезет в сеть через proxy.
 if [[ -d $REPO/packaging/srss ]]; then
     cp -a "$REPO/packaging/srss/." "$STAGE/share/srss/"
+fi
+if [[ -f $REPO/packaging/srs-manifest.json ]]; then
+    command -v jq >/dev/null || die "нужен jq для сверки packaging/srs-manifest.json"
+    while IFS=$'\t' read -r srs_file srs_sha; do
+        [[ -n $srs_file ]] || continue
+        [[ -f "$STAGE/share/srss/$srs_file" ]] \
+            || die "нет SRS из манифеста: packaging/srss/$srs_file (G-07)"
+        if [[ -n $srs_sha \
+              && $(sha256sum "$STAGE/share/srss/$srs_file" | cut -d' ' -f1) != "$srs_sha" ]]; then
+            die "sha256 не совпал с манифестом: packaging/srss/$srs_file (обновите: scripts/prefetch-srss.sh --update)"
+        fi
+    done < <(jq -r '.files[] | [.file, (.sha256 // "")] | @tsv' "$REPO/packaging/srs-manifest.json")
 fi
 cat > "$STAGE/share/srss/README.md" <<'SRS_README'
 # share/srss/ — rule-set'ы Liberty-«Auto» (G-07)
 
-Файлы `<tag>.srs` из `packaging/srs-manifest.json` вендорятся сюда карточкой G-07
-(источник в репозитории — `repo/packaging/srss/`). Приложение ищет их в
-`<bin>/srss/<tag>.srs`; при отсутствии файла подставляется remote-URL
-(`Global.SingboxRulesetUrl`), поэтому пустой каталог не ломает routing.
+Файлы `<tag>.srs` из `packaging/srs-manifest.json` вендорены сюда карточкой G-07
+(источник в репозитории — `repo/packaging/srss/`, там же `NOTICE.md` с атрибуцией).
+`scripts/install.sh` раскладывает их в `~/.local/share/v2rayN-Liberty/bin/srss/` —
+именно там их ищет приложение (`Utils.GetBinPath("srss")`); при отсутствии файла
+подставляется remote-URL (`Global.SingboxRulesetUrl`) и он качается через proxy,
+поэтому пустой каталог означает «Auto» без офлайн-правил.
 
-Пересборка дистрибутива (`scripts/build-dist.sh`) автоматически копирует
-`repo/packaging/srss/*.srs` и включает их во внутренний `SHA256SUMS`.
+Проверить/обновить комплект (резерв, если правила устарели):
+
+    ./scripts/prefetch-srss.sh --verify   # офлайн, сверка с манифестом
+    ./scripts/prefetch-srss.sh --check    # что нового на источнике (только чтение)
+    ./scripts/prefetch-srss.sh --update   # обновить файлы и sha256 в манифесте
+
+Пересборка дистрибутива (`scripts/build-dist.sh`) сверяет каждый файл с
+`packaging/srs-manifest.json` и падает при расхождении sha256.
 SRS_README
 SRS_COUNT=$(find "$STAGE/share/srss" -maxdepth 1 -type f -name '*.srs' | wc -l)
 
@@ -146,7 +166,7 @@ install -D -m 0644 \
     tar -xf -
 )
 
-for script in install.sh uninstall.sh smoke.sh; do
+for script in install.sh uninstall.sh smoke.sh prefetch-srss.sh; do
     [[ -f "$REPO/scripts/$script" ]] || die "нет scripts/$script"
     install -D -m 0755 "$REPO/scripts/$script" "$STAGE/scripts/$script"
 done
@@ -170,6 +190,9 @@ DOTNET_VERSION=$(dotnet --version 2>/dev/null || echo unknown)
     printf 'dotnet: %s\n' "$DOTNET_VERSION"
     printf 'core: %s\n' "$CORE_VERSION"
     printf 'core_path: %s\n' "$CORE_DIR"
+    printf 'srs_files: %s\n' "$SRS_COUNT"
+    printf 'srs_manifest: %s\n' "$(sha256sum "$REPO/packaging/srs-manifest.json" 2>/dev/null | cut -d' ' -f1)"
+    printf 'srs_sha256: %s\n' "$(cd "$STAGE/share/srss" && sha256sum *.srs 2>/dev/null | LC_ALL=C sort | sha256sum | cut -d' ' -f1)"
 } > "$STAGE/BUILD-INFO"
 
 # Внутренний манифест: все файлы архива, пути относительные (sha256sum -c после распаковки).
