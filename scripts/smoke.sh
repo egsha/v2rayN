@@ -444,10 +444,15 @@ if [[ -d $R_APP ]]; then
         record FAIL "установлено: unit на месте" "нет $R_UNIT"
     fi
     if [[ -f $R_SUDOERS ]]; then
-        if command -v visudo >/dev/null; then
-            run_check "установлено: visudo -cf sudoers" visudo -cf "$R_SUDOERS"
-        else
+        if ! command -v visudo >/dev/null; then
             skip_check "установлено: visudo -cf sudoers" "visudo недоступен"
+        elif [[ ! -r $R_SUDOERS ]]; then
+            # Штатный режим установленного sudoers — 0440 root:root: без root файл не
+            # читается, и FAIL здесь означал бы «сломано» на каждой живой машине. Содержимое
+            # проверяет root-инсталлятор (validate_sudoers_file + visudo -cf в install.sh).
+            skip_check "установлено: visudo -cf sudoers" "0440 root:root — чтение требует root (root-проверка в install.sh/setup-privileged.sh)"
+        else
+            run_check "установлено: visudo -cf sudoers" visudo -cf "$R_SUDOERS"
         fi
     else
         record FAIL "установлено: sudoers на месте" "нет $R_SUDOERS"

@@ -291,7 +291,9 @@ expect_fail_msg "G13: unit с %h отвергается (home менеджера
 
 SRC_FH="$TMP_SRC/tampered-foreign-home"
 make_source_copy "$SRC_FH"
-sed -i 's|/home/egsha|/home/someoneelse|g' "$SRC_FH/packaging/v2rayn-core.service"
+# Меняем только аргумент -c в ExecStart: WorkingDirectory/ReadWritePaths остаются
+# валидными, поэтому отказ обязан прийти именно от сверки пути конфига.
+sed -i 's| -c /home/egsha/| -c /home/someoneelse/|' "$SRC_FH/packaging/v2rayn-core.service"
 regen_manifest "$SRC_FH"
 expect_fail_msg "G14: unit с чужим home отвергается (не config.json приложения)" \
     'ExecStart не читает config.json' bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SRC_FH" --allow-untrusted-source
