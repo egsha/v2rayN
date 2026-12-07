@@ -6,7 +6,16 @@ namespace ServiceLib.Tests.CoreConfig.Singbox;
 ///     tun-inbound от приложения, selector/urltest для hot-switch, clash_api для управления
 ///     селектором и Liberty-«Auto» из routing-профиля (W06-F2), поверх сырых outbound-JSON из подписки.
 ///     Сеть не нужна: SRS-файлы только адресуются, ядро не запускается.
+///     <para>
+///         W12-F3-F1: класс эксклюзивен (unkeyed <see cref="NotInParallelAttribute" />). Тест биндит
+///         глобальный <see cref="ConfigState" /> с TUN=true и сверяет <c>external_controller</c> с
+///         <see cref="AppManager.StatePort2" />, а тот прибавляет +1 к закэшированному порту по
+///         <b>текущему</b> глобальному конфигу. Параллельный тест, перебиндивший <see cref="ConfigState" />
+///         на TUN=false, давал 10813 вместо 10814. Method-level ключевой атрибут не годится: в TUnit он
+///         перекрывает class-level и снова открывает гонку.
+///     </para>
 /// </summary>
+[NotInParallel]
 public class LibertySplitOutboundsGenerationTests : CoreConfigSingboxServiceTestsBase
 {
     /// <summary>RoutingItem ровно из встроенного шаблона Liberty-«Auto» (production-артефакт).</summary>

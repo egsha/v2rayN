@@ -4,7 +4,14 @@ namespace ServiceLib.Tests.CoreConfig.Singbox;
 ///     G-13: сгенерированный конфиг sing-box обязан содержать секрет Clash API из
 ///     <see cref="ClashApiEndpoint" /> (он же в дескрипторе). Иначе loopback-API ядра открыт любому
 ///     локальному процессу (T3), а CLI/MCP, которые теперь всегда присылают секрет, получили бы 401.
+///     <para>
+///         W12-F3-F1: класс эксклюзивен (unkeyed <see cref="NotInParallelAttribute" />): порт в
+///         сгенерированном конфиге и секрет — из глобального состояния (<see cref="AppManager.StatePort2" />,
+///         статический кэш <see cref="ClashApiEndpoint" />). Допуск +5/+6 покрывает флаг TUN, но не
+///         гарантирует стабильность между генерацией и ассертом — как у LibertySplitOutboundsGenerationTests.
+///     </para>
 /// </summary>
+[NotInParallel]
 public class SingboxClashApiSecretTests : CoreConfigSingboxServiceTestsBase
 {
     [Test]
