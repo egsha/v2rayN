@@ -1,82 +1,103 @@
-# v2rayN
+# v2rayN-Liberty
 
-### A GUI client for Windows, Linux and macOS. Support [Xray](https://github.com/XTLS/Xray-core) and [sing-box](https://github.com/SagerNet/sing-box) and [others](https://github.com/2dust/v2rayN/wiki/List-of-supported-cores)
+Форк десктоп-клиента **[v2rayN](https://github.com/2dust/v2rayN)** для Linux: аккуратный
+TUN-режим, автоматический выбор быстрейшего сервера, устойчивость к сбоям и управление
+из скриптов и ИИ-агентов.
 
-[![CodeFactor](https://www.codefactor.io/repository/github/2dust/v2rayn/badge)](https://www.codefactor.io/repository/github/2dust/v2rayn)
-[![Release](https://img.shields.io/github/v/release/2dust/v2rayN?logo=github&label=Release)](https://github.com/2dust/v2rayN/releases)
-[![Downloads](https://img.shields.io/github/downloads/2dust/v2rayN/latest/total?logo=github&label=Downloads)](https://github.com/2dust/v2rayN/releases)
-[![Telegram](https://img.shields.io/badge/Telegram-Chat-26A5E4?logo=telegram)](https://t.me/v2rayn)
- 
-[![Windows](https://img.shields.io/badge/Windows-supported-0078D6?logo=windows)](https://github.com/2dust/v2rayN) 
-[![Linux](https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=000)](https://github.com/2dust/v2rayN) 
-[![macOS](https://img.shields.io/badge/macOS-supported-000000?logo=apple)](https://github.com/2dust/v2rayN) 
-[![GPG Signed](https://img.shields.io/badge/GPG-signed-4B32C3?logo=gnuprivacyguard)](https://github.com/2dust/v2rayN)
+> Это README **форка**: здесь — как собрать, протестировать и установить именно эту версию.
+> Документация оригинального проекта (Windows/macOS, общие вопросы) — в репозитории
+> [2dust/v2rayN](https://github.com/2dust/v2rayN).
 
+## Возможности форка
 
----
+- **TUN-режим без запроса пароля** — приложение работает от пользователя; привилегии
+  ограничены одним systemd-юнитом `v2rayn-core.service` и узким правилом sudoers
+  (только `start/stop/restart` этого юнита). Ядро — [sing-box](https://github.com/SagerNet/sing-box).
+- **Соединение для всех приложений** — весь системный трафик идёт через туннель, включая
+  программы, которые не умеют работать с системным прокси.
+- **Автовыбор лучшего сервера** — после тестирования серверов клиент сам выбирает самый
+  быстрый рабочий узел (по скорости скачивания/загрузки и задержке).
+- **Надёжность** — авто-переподключение и авто-переключение при сбоях узла, периодические
+  ре-тесты соединения. Kill-switch **не** включается: при сбое интернет не блокируется.
+- **Control layer** — CLI и MCP-сервер для управления клиентом из скриптов и агентов:
+  атомарное применение настроек, health-check, авто-откат при ошибке.
+- **Авто-роутинг** — российские адреса (сайты, банки, госуслуги) идут напрямую, остальное —
+  через VPN; QUIC-трафик блокируется для предсказуемости маршрутов.
 
-## Download / 下载
+## Требования
 
-Download the latest release here:
+- Linux **x86_64** (разработано и проверено на Arch Linux / Omarchy; для SQLite-зависимости
+  апстрима нужен glibc ≥ 2.39);
+- **.NET SDK 10** (проверено на `10.0.114`) — https://dotnet.microsoft.com/download/dotnet
+- `git` с поддержкой сабмодулей;
+- графическая сессия — X11 или Wayland (интерфейс на Avalonia).
 
-在这里下载最新版本：
+## Сборка из исходников
 
-[https://github.com/2dust/v2rayN/releases](https://github.com/2dust/v2rayN/releases)
+```bash
+git clone --recurse-submodules -b liberty/dev https://github.com/egsha/v2rayN.git
+cd v2rayN/v2rayN
 
-
-> [!TIP]
-> v2rayN is the desktop version. For the mobile version, please visit the v2rayNG \
-> v2rayN 是电脑版，手机版请访问 v2rayNG
->
-> https://github.com/2dust/v2rayNG
-
----
-
-## Documentation / 使用文档
-
-Read the Wiki for usage guides and configuration details.
-
-请阅读 Wiki 获取使用说明和配置教程。
-
-[https://github.com/2dust/v2rayN/wiki](https://github.com/2dust/v2rayN/wiki)
-
----
-
-## Supported Platforms / 支持平台
-
-| Platform / 平台 | x64 | x86 | arm64 | riscv64 | loong64 | ppc64le |
-| --- | --- | --- | --- | --- | --- | --- |
-| Windows | ✅ | ✅ | ✅ | - | - | - |
-| Linux | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| macOS | ✅ | - | ✅ | - | - | - |
-
-Linux x64, ARM64, and PPC64LE builds require **glibc 2.39 or later** for the bundled SQLite library.
-
-Minimum OS requirements: [Release files introduction](https://github.com/2dust/v2rayN/wiki/Release-files-introduction) / 最低系统要求：[发布文件介绍](https://github.com/2dust/v2rayN/wiki/Release-files-introduction)
-
----
-
-## GPG Verification / GPG 签名校验
-
-Release files are signed with GPG to verify authenticity and integrity, helping prevent mirror, ISP, or CDN hijacking.
-
-发布文件已使用 GPG 签名，可用于校验文件真实性与完整性，预防镜像站、运营商或 CDN 劫持。
-
-### Fingerprint / 公钥指纹
-
-```text
-7694 5E9F 3E9A 168F 8070 F195 805D 661C
-134D FAF6 8903 C199 463C 31E5 AE90 3AE0
+dotnet publish --configuration Release --runtime linux-x64 \
+  -p:PublishSingleFile=false -p:SelfContained=false \
+  v2rayN.Desktop/v2rayN.Desktop.csproj
 ```
 
----
+Готовая сборка — в `v2rayN/v2rayN.Desktop/bin/Release/net10.0/linux-x64/publish/`. Запуск:
 
-## Community / 社区
+```bash
+./v2rayN/v2rayN.Desktop/bin/Release/net10.0/linux-x64/publish/v2rayN
+```
 
-Telegram Group / Telegram 群组：
+> Сборка **framework-dependent**: на машине должен быть установлен .NET 10 Runtime.
+> Нужен полностью автономный вариант — добавьте `-p:SelfContained=true`.
 
-[https://t.me/v2rayN](https://t.me/v2rayN)
+## Тесты
 
-Telegram Channel / Telegram 频道：
+```bash
+dotnet test --project ServiceLib.Tests/ServiceLib.Tests.csproj --configuration Release
+```
 
-[https://t.me/github_2dust](https://t.me/github_2dust)
+## Дистрибутив (архив + контрольная сумма)
+
+Из корня клона:
+
+```bash
+scripts/build-dist.sh
+```
+
+Результат: `dist/v2rayn-liberty-<версия>-linux-x64.tar.gz` и `dist/SHA256SUMS`
+(версия берётся из `git describe`; состав архива описан в `packaging/README.md`).
+
+## Установка в систему (с TUN-режимом)
+
+```bash
+scripts/install.sh --dry-run    # показать план, ничего не менять
+sudo scripts/install.sh         # реальная установка
+scripts/uninstall.sh            # удаление с восстановлением бэкапов
+```
+
+Установщик кладёт приложение в `/opt/v2rayn-liberty`, systemd-юнит — в систему, правило
+sudoers — только на управление этим юнитом. Все шаги обратимы (`scripts/rollback.sh`).
+
+## Известные грабли
+
+1. `dotnet restore` всего solution падает на проекте `v2rayN.Windows` (`NETSDK1100`) —
+   собирайте только `v2rayN.Desktop` или добавьте `-p:EnableWindowsTargeting=true`.
+2. Release-конфиг по умолчанию включает `PublishSingleFile=true` — для обычной раскладки
+   обязательно переопределяйте `-p:PublishSingleFile=false`.
+3. `dotnet test` в этом репозитории — только с `--project` (включён раннер
+   Microsoft.Testing.Platform).
+4. Не забудьте `--recurse-submodules` при клоне (сабмодуль `v2rayN/GlobalHotKeys`),
+   либо после клона: `git submodule update --init --recursive`.
+5. Не коммитьте секреты: токены и конфиги подключений держите вне рабочего дерева —
+   в `.gitignore` уже есть типовые шаблоны (`*.token`, `*.secret`, `.env`).
+
+## Подробнее
+
+- [BUILD.md](BUILD.md) — расширенный гайд по сборке с проверенными деталями окружения;
+- `packaging/README.md` — юниты systemd, sudoers и манифесты поставки.
+
+## Лицензия
+
+GPL-3.0 — как у оригинального проекта (см. [LICENSE](LICENSE)).
