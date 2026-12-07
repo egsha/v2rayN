@@ -10,7 +10,7 @@ public class CertPemManager
 {
     private static readonly string _tag = "CertPemManager";
     private static readonly Lazy<CertPemManager> _instance = new(() => new());
-    private Config _config;
+    private Config? _config;
 
     public async Task Init(Config config)
     {
@@ -19,6 +19,10 @@ public class CertPemManager
             return;
         }
         _config = config;
+        // W12-F2: one-shot init trace. The live incident left no evidence that Init never ran —
+        // the fire-and-forget chain aborted earlier (CoreManager) and every HTTP handler then
+        // failed with NullReferenceException. A null/unknown provider means "system" trust.
+        Logging.SaveLog($"{_tag}: init, provider={RootCertProvider() ?? "system"}");
         await Task.CompletedTask;
     }
 
@@ -328,16 +332,25 @@ public class CertPemManager
 
     private X509Certificate2Collection BuildTrustedCertificateCollection()
     {
-        if (_config.GuiItem.RootCertProvider == Global.ChromeRootProvider)
+        if (RootCertProvider() == Global.ChromeRootProvider)
         {
             return _chromeRootCerts.Value;
         }
         return _mozillaRootCerts.Value;
     }
 
+    /// <summary>
+    ///     The configured root-provider name, or null when the manager is not initialised yet.
+    /// </summary>
+    private string? RootCertProvider() => _config?.GuiItem?.RootCertProvider;
+
     private bool IsSystemRootCertProvider()
     {
-        return _config.GuiItem.RootCertProvider != Global.ChromeRootProvider && _config.GuiItem.RootCertProvider != Global.MozillaRootProvider;
+        // W12-F2: null-safe. These helpers are called for every outbound HTTP handler, so an
+        // uninitialised manager (Init never reached — see the dist-31 incident) must behave like
+        // "system" trust instead of throwing NullReferenceException and killing subscriptions.
+        var provider = RootCertProvider();
+        return provider != Global.ChromeRootProvider && provider != Global.MozillaRootProvider;
     }
 
     public X509ChainPolicy? BuildCertificateChainPolicy()

@@ -31,14 +31,14 @@ public class CoreManager
         _updateFunc = updateFunc;
 
         //Copy the bin folder to the storage location (for init)
+        // W12-F2: best-effort. Upstream ships the cores in <appdir>/bin and copies them into the
+        // data directory on first start. Our install layout (install.sh) has no <appdir>/bin — the
+        // archive keeps the core in <install>/bin — so a missing source must NOT abort Init: it
+        // used to throw DirectoryNotFoundException inside the fire-and-forget Init chain, leaving
+        // CertPemManager uninitialised (subscription updates then died with NullReferenceException).
         if (Environment.GetEnvironmentVariable(Global.LocalAppData) == "1")
         {
-            var fromPath = Utils.GetBaseDirectory("bin");
-            var toPath = Utils.GetBinPath("");
-            if (fromPath != toPath)
-            {
-                FileUtils.CopyDirectory(fromPath, toPath, true, false);
-            }
+            SyncBinToDataDirectory();
         }
 
         if (Utils.IsNonWindows())
@@ -64,6 +64,82 @@ public class CoreManager
                     }
                 }
             }
+        }
+    }
+
+    /// <summary>
+    ///     W12-F2: copies the application <c>bin</c> directory into the data directory (LocalAppData=1
+    ///     mode), tolerating every layout we ship: the upstream one (<c>&lt;appdir&gt;/bin</c>) and ours
+    ///     (<c>&lt;install&gt;/bin</c>, one level above the application directory). Never throws.
+    /// </summary>
+    private static void SyncBinToDataDirectory()
+    {
+        SyncBinToDataDirectory(AppBinSourceCandidates(), Utils.GetBinPath(""));
+    }
+
+    /// <summary>
+    ///     W12-F2: tries every source candidate in order until one is copied; if none exists the
+    ///     step is skipped with a log line (cores are already served from the data bin).
+    /// </summary>
+    internal static void SyncBinToDataDirectory(IReadOnlyList<string> sources, string toPath)
+    {
+        foreach (var fromPath in sources)
+        {
+            switch (CopyAppBin(fromPath, toPath))
+            {
+                case ECopyAppBinResult.Copied:
+                    Logging.SaveLog($"{_tag}: bin скопирован в data-каталог ({fromPath} → {toPath})");
+                    return;
+                case ECopyAppBinResult.SamePath:
+                    Logging.SaveLog($"{_tag}: bin уже в data-каталоге, копирование не нужно ({toPath})");
+                    return;
+            }
+        }
+
+        Logging.SaveLog($"{_tag}: app/bin отсутствует — пропускаю: ядра уже в data bin ({toPath})");
+    }
+
+    /// <summary>
+    ///     W12-F2: source candidates for <see cref="SyncBinToDataDirectory" />, in order:
+    ///     <c>&lt;appdir&gt;/bin</c> (upstream portable layout) and <c>&lt;appdir&gt;/../bin</c> (our
+    ///     install layout, where install.sh keeps the core).
+    /// </summary>
+    internal static List<string> AppBinSourceCandidates()
+    {
+        var appBin = Utils.GetBaseDirectory("bin");
+        var installBin = Path.GetFullPath(Path.Combine(Utils.GetBaseDirectory(), "..", "bin"));
+        var candidates = new List<string> { appBin };
+        if (!DataHome.IsSamePath(appBin, installBin))
+        {
+            candidates.Add(installBin);
+        }
+        return candidates;
+    }
+
+    /// <summary>
+    ///     W12-F2: one tolerant copy step. The live defect (dist-31) was a
+    ///     <see cref="DirectoryNotFoundException" /> thrown from here, which aborted the
+    ///     fire-and-forget <c>Init()</c> chain and left <see cref="CertPemManager" /> uninitialised.
+    /// </summary>
+    internal static ECopyAppBinResult CopyAppBin(string fromPath, string toPath)
+    {
+        if (DataHome.IsSamePath(fromPath, toPath))
+        {
+            return ECopyAppBinResult.SamePath;
+        }
+        if (!Directory.Exists(fromPath))
+        {
+            return ECopyAppBinResult.SourceMissing;
+        }
+        try
+        {
+            FileUtils.CopyDirectory(fromPath, toPath, true, false);
+            return ECopyAppBinResult.Copied;
+        }
+        catch (Exception ex)
+        {
+            Logging.SaveLog($"{_tag}: не удалось скопировать {fromPath} → {toPath}", ex);
+            return ECopyAppBinResult.Failed;
         }
     }
 
@@ -476,3 +552,22 @@ public class CoreManager
 
     #endregion Process
 }
+
+/// <summary>
+///     W12-F2: outcome of one tolerant <c>bin</c> copy attempt (<see cref="CoreManager.CopyAppBin" />).
+/// </summary>
+internal enum ECopyAppBinResult
+{
+    /// <summary>The source was copied into the data directory.</summary>
+    Copied,
+
+    /// <summary>The source directory does not exist — nothing to copy, and that is not an error.</summary>
+    SourceMissing,
+
+    /// <summary>Source and destination are the same directory (portable layout) — nothing to do.</summary>
+    SamePath,
+
+    /// <summary>The copy failed; the error is already logged.</summary>
+    Failed,
+}
+

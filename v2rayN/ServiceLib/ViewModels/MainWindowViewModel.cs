@@ -332,29 +332,67 @@ public partial class MainWindowViewModel : MyReactiveObject
             return;
         }
 
-        //await ConfigHandler.InitBuiltinRouting(_config);
-        await ConfigDbHandler.InitBuiltinDNS();
-        await ConfigDbHandler.InitBuiltinFullConfigTemplate();
-        await ProfileExManager.Instance.Init();
+        // W12-F2: each step is isolated and logged. Init() is fire-and-forget (`_ = Init()`), so
+        // before this fix an exception in one step silently aborted everything after it: a missing
+        // <appdir>/bin in CoreManager.Init meant CertPemManager.Init never ran, and every
+        // subscription update then died with NullReferenceException (dist-31 live incident).
+        // CertPemManager now goes before the core work: the outbound HTTP handlers must be usable
+        // even when the core copy/chmod step fails.
+        await InitStepAsync("InitBuiltinDNS", async () => await ConfigDbHandler.InitBuiltinDNS());
+        await InitStepAsync("InitBuiltinFullConfigTemplate",
+            async () => await ConfigDbHandler.InitBuiltinFullConfigTemplate());
+        await InitStepAsync("ProfileExManager", async () => await ProfileExManager.Instance.Init());
+        await InitStepAsync("CertPemManager", async () => await CertPemManager.Instance.Init(_config));
 
         // R2: автовыбор при старте — по сохранённым результатам прошлых прогонов, без обращения к сети.
         // Явный выбор пользователя (AutoSelectItem.ManualIndexId) приоритетнее и не перезаписывается.
-        await BestServerAutoSelectRunner.TryRunAsync(AutoSelectTrigger.Startup);
+        await InitStepAsync("AutoSelectStartup",
+            async () => await BestServerAutoSelectRunner.TryRunAsync(AutoSelectTrigger.Startup));
 
-        await CoreManager.Instance.Init(_config, UpdateHandler);
-        await CertPemManager.Instance.Init(_config);
-        TaskManager.Instance.RegUpdateTask(_config, UpdateTaskHandler);
+        await InitStepAsync("CoreManager", async () => await CoreManager.Instance.Init(_config, UpdateHandler));
+        InitStep("TaskManager", () => TaskManager.Instance.RegUpdateTask(_config, UpdateTaskHandler));
 
         if (_config.GuiItem.EnableStatistics || _config.GuiItem.DisplayRealTimeSpeed)
         {
-            await StatisticsManager.Instance.Init(_config, UpdateStatisticsHandler);
+            await InitStepAsync("StatisticsManager",
+                async () => await StatisticsManager.Instance.Init(_config, UpdateStatisticsHandler));
         }
-        await RefreshServersDispatcherAsync();
+        await InitStepAsync("RefreshServers", () => RefreshServersDispatcherAsync());
 
-        await Reload();
+        await InitStepAsync("Reload", () => Reload());
 
         // С этого момента события автовыбора должны применяться сразу (стартовый выбор уже учтён выше).
         _initCompleted = true;
+    }
+
+    /// <summary>
+    ///     W12-F2: runs one init step; a failure is logged and never stops the rest of the chain.
+    /// </summary>
+    private static async Task InitStepAsync(string step, Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            Logging.SaveLog($"Init: шаг {step} завершился исключением — продолжаю цепочку", ex);
+        }
+    }
+
+    /// <summary>
+    ///     W12-F2: synchronous flavour of <see cref="InitStepAsync" /> (steps that return void).
+    /// </summary>
+    private static void InitStep(string step, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            Logging.SaveLog($"Init: шаг {step} завершился исключением — продолжаю цепочку", ex);
+        }
     }
 
     /// <summary>
