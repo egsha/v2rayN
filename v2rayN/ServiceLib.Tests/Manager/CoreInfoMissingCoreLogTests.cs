@@ -9,12 +9,18 @@ namespace ServiceLib.Tests.Manager;
 ///     состояние (ядро не поставляется), а не дефект. Раньше строка шла в INFO на каждом запуске
 ///     (11:01:11, 11:03:45, 11:08:57 живого прогона). Контракт: для непоставляемых ядер — DEBUG,
 ///     для поставляемого sing-box — по-прежнему INFO (пропажа ядра дистрибутива это дефект).
+///     <para>
+///         Класс эксклюзивен (unkeyed <see cref="NotInParallelAttribute" />): <c>MemoryLogScope</c>
+///         подменяет глобальную конфигурацию NLog, и параллельные тесты не должны выполняться в этом
+///         окне. Method-level <c>[NotInParallel("NLog-global")]</c> убран намеренно: в TUnit
+///         method-level атрибут ПЕРЕКРЫВАЕТ класс-атрибут, и окно снова открывалось бы для остальных
+///         ~570 тестов — ровно это давало флейк «INFO параллельного теста» 3 из 5 полных прогонов.
+///     </para>
 /// </summary>
-[NotInParallel("NLog-global")]
+[NotInParallel]
 public class CoreInfoMissingCoreLogTests
 {
     [Test]
-    [NotInParallel("NLog-global")]
     public async Task NonShippedCore_NotFound_GoesToDebugNotInfo()
     {
         using var logs = new MemoryLogScope();
@@ -29,12 +35,12 @@ public class CoreInfoMissingCoreLogTests
 
         await file.Should().BeEmpty();
         await msg.Should().Contain("xray");
-        await logs.Entries.Any(line => line.StartsWith("INFO|", StringComparison.Ordinal)).Should().BeFalse();
-        await logs.Entries.Any(line => line.StartsWith("DEBUG|", StringComparison.Ordinal)).Should().BeTrue();
+        var entries = logs.EntriesFor("xray");
+        await entries.Any(line => line.StartsWith("INFO|", StringComparison.Ordinal)).Should().BeFalse();
+        await entries.Any(line => line.StartsWith("DEBUG|", StringComparison.Ordinal)).Should().BeTrue();
     }
 
     [Test]
-    [NotInParallel("NLog-global")]
     public async Task ShippedCore_NotFound_StaysInfo()
     {
         using var logs = new MemoryLogScope();
@@ -49,11 +55,11 @@ public class CoreInfoMissingCoreLogTests
 
         await file.Should().BeEmpty();
         await msg.Should().Contain("sing-box");
-        await logs.Entries.Any(line => line.StartsWith("INFO|", StringComparison.Ordinal)).Should().BeTrue();
+        var entries = logs.EntriesFor("sing-box");
+        await entries.Any(line => line.StartsWith("INFO|", StringComparison.Ordinal)).Should().BeTrue();
     }
 
     [Test]
-    [NotInParallel("NLog-global")]
     public async Task ShippedCoreWhitelist_IsSingBoxOnly()
     {
         await CoreInfoManager.IsShippedCore(ECoreType.sing_box).Should().BeTrue();
@@ -81,6 +87,14 @@ public class CoreInfoMissingCoreLogTests
         public MemoryTarget Target { get; }
 
         public IList<string> Entries => Target.Logs;
+
+        /// <summary>
+        ///     Только строки, относящиеся к проверяемой операции: уровень проверяется по маркеру
+        ///     ядра («xray»/«sing-box»), а не по всему таргету — так посторонние записи не влияют
+        ///     на утверждение даже при будущих изменениях параллелизма.
+        /// </summary>
+        public IReadOnlyList<string> EntriesFor(string messagePart) =>
+            Target.Logs.Where(line => line.Contains(messagePart, StringComparison.OrdinalIgnoreCase)).ToList();
 
         public void Dispose()
         {

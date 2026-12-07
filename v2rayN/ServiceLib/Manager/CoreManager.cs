@@ -312,7 +312,9 @@ public class CoreManager
                 // W12-F3: не запускаем bind-цикл вслепую. Если локальный порт уже занят чужим
                 // процессом (например, старый VPN-клиент держит 10808), systemd-рестарты дают
                 // start-limit-hit и невнятную ошибку. Один понятный отказ лучше пяти падений.
-                var portConflict = await DetectServicePortConflictAsync();
+                // Контекст передаём, чтобы local-chain конфиг (TUN + узел 127.0.0.1:<socks-порт>)
+                // не давал ложного «порт занят»: этот порт служба намеренно не биндит.
+                var portConflict = await DetectServicePortConflictAsync(context);
                 if (portConflict is not null)
                 {
                     Logging.SaveLog($"{_tag}: {portConflict}");
@@ -401,7 +403,7 @@ public class CoreManager
     ///     и Clash API). Собственный MainPID юнита (служба уже активна) конфликтом не считается.
     ///     Возвращает готовое сообщение пользователю либо <c>null</c>, если можно стартовать.
     /// </summary>
-    private async Task<string?> DetectServicePortConflictAsync()
+    private async Task<string?> DetectServicePortConflictAsync(CoreConfigContext context)
     {
         if (!Utils.IsLinux())
         {
@@ -414,7 +416,7 @@ public class CoreManager
             var state = await controller.GetStateAsync();
             var mainPid = await controller.GetMainPidAsync();
             return CorePortGuard.FindConflict(
-                CorePortGuard.ServiceProxyPorts(_config),
+                CorePortGuard.ServiceProxyPorts(_config, context),
                 mainPid,
                 state == ECoreServiceState.Active,
                 CoreServiceSpec.CoreBinaryPath);

@@ -14,7 +14,7 @@ public class CoreStartPortGuardWiringTests
         var source = await ReadSource("Manager", "CoreManager.cs");
 
         var decision = source.IndexOf("decision.Mode == ECoreLaunchMode.Service", StringComparison.Ordinal);
-        var check = source.IndexOf("DetectServicePortConflictAsync()", StringComparison.Ordinal);
+        var check = source.IndexOf("DetectServicePortConflictAsync(context)", StringComparison.Ordinal);
         var restart = source.IndexOf("CoreServiceController.Instance.RestartAsync()", StringComparison.Ordinal);
 
         await (decision >= 0).Should().BeTrue();
@@ -27,6 +27,8 @@ public class CoreStartPortGuardWiringTests
         // И сама проверка сверяет порты с ядром юнита, чтобы свой MainPID не считался конфликтом.
         await source.Contains("CorePortGuard.FindConflict(").Should().BeTrue();
         await source.Contains("CoreServiceSpec.CoreBinaryPath").Should().BeTrue();
+        // Контекст передаётся и в список портов: local-chain конфиг не должен давать ложный конфликт.
+        await source.Contains("ServiceProxyPorts(_config, context)").Should().BeTrue();
     }
 
     [Test]

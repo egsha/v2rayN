@@ -18,6 +18,20 @@ public record CoreConfigContext
 
     // TUN Compatibility
     public bool IsTunEnabled { get; init; } = false;
+
+    /// <summary>
+    ///     W12-F3: TUN-конфиг, у которого выбранный узел — локальный mixed
+    ///     (<c>127.0.0.1:&lt;локальный socks-порт&gt;</c>), намеренно НЕ создаёт собственный
+    ///     mixed-inbound: этот порт уже слушает upstream-узел цепочки (см. GenInbounds в
+    ///     CoreConfigSingboxService/CoreConfigV2rayService). Свойство — одно условие для генератора
+    ///     конфига и для пред-проверки портов (<see cref="CorePortGuard" />), чтобы они не разъехались:
+    ///     иначе гард отклоняет старт службы «порт занят» там, где конфиг порт не займёт.
+    /// </summary>
+    public bool IsUsingLocalMixedPort =>
+        IsTunEnabled
+        && Node.Address == Global.Loopback
+        && Node.Port == AppManager.Instance.GetLocalPort(EInboundProtocol.socks);
+
     public HashSet<string> ProtectDomainList { get; init; } = [];
     // Typically, it is the core of the outbound chain
     public HashSet<ECoreType> ProtectCoreTypeList { get; init; } = [];

@@ -31,18 +31,28 @@ public static class CorePortGuard
     ///     Порты, которые займёт основной конфиг службы: SOCKS/mixed-вход (и его LAN-варианты,
     ///     если включены) плюс Clash API. Остальные протоколы <see cref="EInboundProtocol" />
     ///     в клиентский конфиг не попадают.
+    ///     <para>
+    ///         <paramref name="context" /> не <c>null</c> и <see cref="CoreConfigContext.IsUsingLocalMixedPort" /> —
+    ///         конфиг намеренно не создаёт mixed-inbound (TUN + узел <c>127.0.0.1:&lt;socks-порт&gt;</c>):
+    ///         socks-порты в этом режиме слушает upstream-узел цепочки, а не служба. Проверять их как
+    ///         «свои» — ложный отказ «порт занят» с неверным советом освободить порт.
+    ///     </para>
     /// </summary>
-    public static IReadOnlyList<int> ServiceProxyPorts(Config? config)
+    public static IReadOnlyList<int> ServiceProxyPorts(Config? config, CoreConfigContext? context = null)
     {
-        var ports = new List<int> { AppManager.Instance.GetLocalPort(EInboundProtocol.socks) };
-        var inbound = config?.Inbound?.FirstOrDefault(t => t.Protocol == nameof(EInboundProtocol.socks));
-        if (inbound?.SecondLocalPortEnabled == true)
+        var ports = new List<int>();
+        if (context?.IsUsingLocalMixedPort != true)
         {
-            ports.Add(AppManager.Instance.GetLocalPort(EInboundProtocol.socks2));
-        }
-        if (inbound is { AllowLANConn: true, NewPort4LAN: true })
-        {
-            ports.Add(AppManager.Instance.GetLocalPort(EInboundProtocol.socks3));
+            ports.Add(AppManager.Instance.GetLocalPort(EInboundProtocol.socks));
+            var inbound = config?.Inbound?.FirstOrDefault(t => t.Protocol == nameof(EInboundProtocol.socks));
+            if (inbound?.SecondLocalPortEnabled == true)
+            {
+                ports.Add(AppManager.Instance.GetLocalPort(EInboundProtocol.socks2));
+            }
+            if (inbound is { AllowLANConn: true, NewPort4LAN: true })
+            {
+                ports.Add(AppManager.Instance.GetLocalPort(EInboundProtocol.socks3));
+            }
         }
 
         var clashApiPort = ClashApiEndpoint.Port;

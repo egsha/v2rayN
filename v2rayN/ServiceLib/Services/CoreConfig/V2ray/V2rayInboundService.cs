@@ -11,9 +11,8 @@ public partial class CoreConfigV2rayService
             _coreConfig.inbounds = [];
             var inboundConf = _config.Inbound.First();
             var inbound = BuildInbound(inboundConf, EInboundProtocol.socks, true);
-            var isUsingLocalMixedPort = _node.Address == Global.Loopback && _node.Port == listenPort;
 
-            if (!context.IsTunEnabled || !isUsingLocalMixedPort)
+            if (!context.IsUsingLocalMixedPort)
             {
                 _coreConfig.inbounds.Add(inbound);
 

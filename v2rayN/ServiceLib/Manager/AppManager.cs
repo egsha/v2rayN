@@ -189,7 +189,10 @@ public sealed class AppManager
 
     public int GetLocalPort(EInboundProtocol protocol)
     {
-        var localPort = CurrentConfig.Inbound.FirstOrDefault(t => t.Protocol == nameof(EInboundProtocol.socks))?.LocalPort ?? 10808;
+        // W12-F3: конфиг может быть ещё не заполнен (Inbound == null до загрузки) — порт по
+        // умолчанию 10808. Без null-безопасности пред-проверка портов падала на старте с
+        // ArgumentNullException, и защита молча отключалась.
+        var localPort = CurrentConfig.Inbound?.FirstOrDefault(t => t.Protocol == nameof(EInboundProtocol.socks))?.LocalPort ?? 10808;
         return localPort + (int)protocol;
     }
 

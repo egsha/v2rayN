@@ -10,12 +10,18 @@ namespace ServiceLib.Tests.Manager;
 ///     <c>ERROR System.Net.Sockets.SocketException: Connection refused</c> со стектрейсом
 ///     (11:03:46–52). Контракт: connection refused никогда не попадает в ERROR, стектрейс не
 ///     пишется на каждый опрос, после N подряд — один WARN, дальше backoff.
+///     <para>
+///         Класс эксклюзивен (unkeyed <see cref="NotInParallelAttribute" />): <c>MemoryLogScope</c>
+///         подменяет глобальную конфигурацию NLog (и ClashApiManager хранит статическое состояние
+///         backoff), поэтому параллельные тесты не должны выполняться в этом окне. Method-level
+///         <c>[NotInParallel("NLog-global")]</c> убран: в TUnit он ПЕРЕКРЫВАЕТ класс-атрибут и
+///         снова открывал окно для остальных тестов — источник флейка полного прогона.
+///     </para>
 /// </summary>
-[NotInParallel("NLog-global")]
+[NotInParallel]
 public class ClashApiQuietLogTests
 {
     [Test]
-    [NotInParallel("NLog-global")]
     public async Task ConnectionRefused_IsLoggedBelowError_WithSingleWarnThenBackoff()
     {
         using var logs = new MemoryLogScope();
@@ -26,16 +32,16 @@ public class ClashApiQuietLogTests
             ClashApiManager.LogApiFailure("proxies", ConnectionRefused());
         }
 
-        await logs.Entries.Any(line => line.StartsWith("ERROR|", StringComparison.Ordinal)).Should().BeFalse();
+        var entries = logs.OperationEntries;
+        await entries.Any(line => line.StartsWith("ERROR|", StringComparison.Ordinal)).Should().BeFalse();
         // Ровно один WARN на серию, а не строка на каждый опрос.
-        await logs.Entries.Count(line => line.StartsWith("WARN|", StringComparison.Ordinal)).Should().BeEqualTo(1);
-        await logs.Entries.Any(line => line.StartsWith("DEBUG|", StringComparison.Ordinal)).Should().BeTrue();
+        await entries.Count(line => line.StartsWith("WARN|", StringComparison.Ordinal)).Should().BeEqualTo(1);
+        await entries.Any(line => line.StartsWith("DEBUG|", StringComparison.Ordinal)).Should().BeTrue();
         await ClashApiManager.ConsecutiveFailures.Should().BeEqualTo(5);
         await ClashApiManager.InFailureBackoff().Should().BeTrue();
     }
 
     [Test]
-    [NotInParallel("NLog-global")]
     public async Task Success_ResetsBackoffAndLogsRecoveryOnlyOnce()
     {
         using var logs = new MemoryLogScope();
@@ -48,12 +54,12 @@ public class ClashApiQuietLogTests
 
         await ClashApiManager.ConsecutiveFailures.Should().BeEqualTo(0);
         await ClashApiManager.InFailureBackoff().Should().BeFalse();
-        await logs.Entries.Count(line => line.Contains("снова отвечает", StringComparison.Ordinal)).Should().BeEqualTo(1);
-        await logs.Entries.Any(line => line.StartsWith("ERROR|", StringComparison.Ordinal)).Should().BeFalse();
+        var entries = logs.OperationEntries;
+        await entries.Count(line => line.Contains("снова отвечает", StringComparison.Ordinal)).Should().BeEqualTo(1);
+        await entries.Any(line => line.StartsWith("ERROR|", StringComparison.Ordinal)).Should().BeFalse();
     }
 
     [Test]
-    [NotInParallel("NLog-global")]
     public async Task GetConfig_ConnectionRefused_ReturnsEmptyWithoutErrorLog()
     {
         using var logs = new MemoryLogScope();
@@ -65,8 +71,9 @@ public class ClashApiQuietLogTests
             var config = await ClashApiManager.Instance.GetConfig();
 
             await config.Count.Should().BeEqualTo(0);
-            await logs.Entries.Any(line => line.StartsWith("ERROR|", StringComparison.Ordinal)).Should().BeFalse();
-            await logs.Entries.Any(line => line.StartsWith("DEBUG|", StringComparison.Ordinal)).Should().BeTrue();
+            var entries = logs.OperationEntries;
+            await entries.Any(line => line.StartsWith("ERROR|", StringComparison.Ordinal)).Should().BeFalse();
+            await entries.Any(line => line.StartsWith("DEBUG|", StringComparison.Ordinal)).Should().BeTrue();
             await ClashApiManager.ConsecutiveFailures.Should().BeEqualTo(1);
         }
         finally
@@ -110,6 +117,18 @@ public class ClashApiQuietLogTests
         public MemoryTarget Target { get; }
 
         public IList<string> Entries => Target.Logs;
+
+        /// <summary>
+        ///     Только строки, относящиеся к проверяемой операции: сообщения ClashApiManager
+        ///     («Clash API») и транспортные ошибки его опроса («Connection refused»/«SocketException»).
+        ///     Старый дефект писал ERROR SocketException без тега менеджера — сигнал обязан попадать
+        ///     в выборку, иначе mutation-check «вернуть ERROR-логирование» перестал бы падать.
+        /// </summary>
+        public IReadOnlyList<string> OperationEntries => Target.Logs
+            .Where(line => line.Contains("Clash API", StringComparison.Ordinal)
+                           || line.Contains("Connection refused", StringComparison.OrdinalIgnoreCase)
+                           || line.Contains("SocketException", StringComparison.OrdinalIgnoreCase))
+            .ToList();
 
         public void Dispose()
         {
