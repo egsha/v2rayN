@@ -140,43 +140,62 @@ public class CoreServiceSpecTests
     }
 
     [Test]
-    public async Task ParseUnitConfigPath_ExpandsHomeSpecifier()
+    public async Task ParseUnitConfigPath_ReturnsTheLiteralAbsolutePath()
     {
         var execStart = "ExecStart=" + CoreServiceSpec.UnitExecStart;
 
-        // D5/G-04: the expanded path is the fork data directory, not the legacy one.
-        await CoreServiceSpec.ParseUnitConfigPath(execStart, "/home/egsha")
+        // W12-F: the unit carries an absolute path — no specifier to expand.
+        await CoreServiceSpec.ParseUnitConfigPath(execStart)
             .Should().BeEqualTo("/home/egsha/.local/share/v2rayN-Liberty/binConfigs/config.json");
 
-        await CoreServiceSpec.ParseUnitConfigPath(null, "/home/egsha").Should().BeNull();
-        await CoreServiceSpec.ParseUnitConfigPath("", "/home/egsha").Should().BeNull();
-        await CoreServiceSpec.ParseUnitConfigPath("ExecStart=/usr/bin/foo run", "/home/egsha").Should().BeNull();
-        await CoreServiceSpec.ParseUnitConfigPath("ExecStart=/usr/bin/foo run -c", "/home/egsha").Should().BeNull();
+        await CoreServiceSpec.ParseUnitConfigPath(null).Should().BeNull();
+        await CoreServiceSpec.ParseUnitConfigPath("").Should().BeNull();
+        await CoreServiceSpec.ParseUnitConfigPath("ExecStart=/usr/bin/foo run").Should().BeNull();
+        await CoreServiceSpec.ParseUnitConfigPath("ExecStart=/usr/bin/foo run -c").Should().BeNull();
     }
 
     [Test]
-    public async Task DataRootTemplate_MatchesTheServiceLibDataDirectory()
+    public async Task ParseUnitConfigPath_DoesNotExpandTheHomeSpecifier()
+    {
+        // W12-F: `%h` in a SYSTEM unit is the home of the manager (root), not of User=egsha
+        // (systemd.unit(5), systemd#12389). The installed unit resolved to /root/... and died
+        // with 226/NAMESPACE before sing-box started. Parsing must therefore stay literal —
+        // expanding %h with the app user's home made the app report "consistent" for a unit
+        // systemd can never start — and the app must be able to see the specifier.
+        const string staleUnitLine =
+            "ExecStart=/opt/v2rayn-liberty/bin/sing_box/sing-box run -c %h/.local/share/v2rayN-Liberty/binConfigs/config.json --disable-color";
+
+        await CoreServiceSpec.ParseUnitConfigPath(staleUnitLine)
+            .Should().BeEqualTo("%h/.local/share/v2rayN-Liberty/binConfigs/config.json");
+
+        await CoreServiceSpec.ContainsSystemdSpecifier("%h/.local/share/v2rayN-Liberty/binConfigs/config.json")
+            .Should().BeTrue();
+        await CoreServiceSpec.ContainsSystemdSpecifier("%u/.local/share/v2rayN-Liberty")
+            .Should().BeTrue();
+        await CoreServiceSpec.ContainsSystemdSpecifier(CoreServiceSpec.UnitConfigPath).Should().BeFalse();
+        await CoreServiceSpec.ContainsSystemdSpecifier(null).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task UnitDataDirectory_MatchesTheServiceLibDataDirectory()
     {
         // D5/G-04: the unit must read the config file the application writes, otherwise every TUN
         // launch is rejected with -2 (IsUnitConfigPathConsistent). The comparison goes through the
-        // real resolver, not through the constant that defines the template.
-        var home = DataHome.HomeDirectory();
-        var unitConfigPath = CoreServiceSpec.ParseUnitConfigPath(
-            "ExecStart=" + CoreServiceSpec.UnitExecStart,
-            home);
+        // real resolver of the data directory, not through the constant itself.
+        var unitConfigPath = CoreServiceSpec.ParseUnitConfigPath("ExecStart=" + CoreServiceSpec.UnitExecStart);
 
         var expected = Path.Combine(
-            DataHome.ResolveLocalAppData(Path.Combine(home, ".local", "share"), true),
+            DataHome.ResolveLocalAppData(Path.Combine(CoreServiceSpec.UnitHomeDirectory, ".local", "share"), true),
             "binConfigs",
             CoreServiceSpec.CoreConfigFileName);
 
         await unitConfigPath.Should().BeEqualTo(expected);
         await CoreServiceSpec.UnitWorkingDirectory
-            .Should().BeEqualTo(Path.GetDirectoryName(expected)!.Replace('\\', '/').Replace(home, "%h", StringComparison.Ordinal));
+            .Should().BeEqualTo(Path.GetDirectoryName(expected)!.Replace('\\', '/'));
 
         // The Linux default of the code and the unit's directory name are the same string.
-        await CoreServiceSpec.DataRootTemplate
-            .Should().BeEqualTo("%h/.local/share/" + DataHome.LinuxDirectoryName);
+        await CoreServiceSpec.UnitDataDirectory
+            .Should().BeEqualTo("/home/" + CoreServiceSpec.UnitUser + "/.local/share/" + DataHome.LinuxDirectoryName);
     }
 
     [Test]
@@ -220,11 +239,20 @@ public class CoreServiceSpecTests
         // A-07 (аудит W09): ведущий «-» — префикс systemd «отсутствие каталога не fatal»,
         // к самому пути он не относится. binConfigs создаёт приложение при первой записи.
         await lines.Contains($"WorkingDirectory=-{CoreServiceSpec.UnitWorkingDirectory}").Should().BeTrue();
+        await lines.Contains($"ReadWritePaths={CoreServiceSpec.UnitDataDirectory}").Should().BeTrue();
         await lines.Contains("User=egsha").Should().BeTrue();
         await lines.Contains("Group=egsha").Should().BeTrue();
         await lines.Contains("Type=simple").Should().BeTrue();
         await lines.Contains("AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW").Should().BeTrue();
         await lines.Contains("CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW").Should().BeTrue();
+
+        // W12-F: ни одного systemd-спецификатора в директивах. В system-юните `%h`/`%u`
+        // разворачиваются в home/имя МЕНЕДЖЕРА (root), а не User=egsha (systemd.unit(5);
+        // systemd#12389) — установленный unit получал /root/..., падал 226/NAMESPACE до
+        // запуска sing-box. Комментарии (объясняющие дефект) не считаются.
+        var directives = lines.Where(line => line.Length > 0 && !line.StartsWith('#')).ToArray();
+        await directives.Any(line => line.Contains("%h", StringComparison.Ordinal)).Should().BeFalse();
+        await directives.Any(line => line.Contains("%u", StringComparison.Ordinal)).Should().BeFalse();
 
         // The single-process model (G-06): no second ExecStart / pre-service hook.
         await lines.Count(line => line.StartsWith("ExecStart=")).Should().BeEqualTo(1);

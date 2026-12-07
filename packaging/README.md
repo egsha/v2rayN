@@ -105,21 +105,38 @@ DESTDIR-песочница (`--root`) и статические проверки
 
 ### Пользователь в юните и sudoers
 
-Зафиксирован пользователь `egsha` (`User=`/`Group=` и три строки sudoers).
-Для другого пользователя меняются обе строки в юните и имя в трёх строках sudoers —
-это одна строка в каждом файле, других мест нет. `install.sh --user NAME` выбирает
-только владельца `~/.local/state` (бэкапы); имя в unit/sudoers он не переписывает.
+Зафиксирован пользователь `egsha` (`User=`/`Group=` и три строки sudoers). Для другого
+пользователя меняются обе строки в юните, **три абсолютных пути** (`WorkingDirectory=`,
+`ExecStart ... -c`, `ReadWritePaths=`) и имя в трёх строках sudoers. `install.sh --user NAME`
+выбирает только владельца `~/.local/state` (бэкапы); имя в unit/sudoers он не переписывает,
+а `--user` с именем, отличным от `User=` в юните, отвергает (A-14).
 
-### Путь данных (G-04 — закрыт в W04-F)
+### Путь данных (G-04 — закрыт в W04-F; абсолютный путь — W12-F)
 
-Юнит читает `%h/.local/share/v2rayN-Liberty/binConfigs/config.json` — **тот же каталог,
-который код выбирает с W04-F**: `ServiceLib/Common/DataHome.cs` (`V2RAYN_DATA_HOME` → иначе
-`LocalApplicationData/v2rayN-Liberty` на Linux, `.../v2rayN` на Windows/macOS без изменений).
-Имя каталога в коде и в юните общее: `CoreServiceSpec.DataRootTemplate` собран из
+Юнит читает `/home/egsha/.local/share/v2rayN-Liberty/binConfigs/config.json` — **тот же
+каталог, который код выбирает с W04-F**: `ServiceLib/Common/DataHome.cs` (`V2RAYN_DATA_HOME` →
+иначе `LocalApplicationData/v2rayN-Liberty` на Linux, `.../v2rayN` на Windows/macOS без изменений).
+Имя каталога в коде и в юните общее: `CoreServiceSpec.UnitDataDirectory` собран из
 `DataHome.LinuxDirectoryName`, поэтому расходятся они не могут. Дополнительно приложение
 проверяет пару на старте (`CoreServiceSpec.ParseUnitConfigPath` /
 `IsUnitConfigPathConsistent`): если юнит читает другой конфиг, чем пишет приложение, запуск
 отклоняется с понятной ошибкой (`-2`), а не «молча работает не с тем файлом».
+
+**Почему home записан буквально (`/home/egsha`), а не через `%h` (W12-F).** В system-юните
+спецификаторы `%h`/`%u` — это home/имя **менеджера** (root), а не `User=` (systemd.unit(5);
+systemd#12389). С `%h` установленный unit получал `WorkingDirectory=!/root/...`,
+`ExecStart ... -c %h/...` и `ReadWritePaths=/root/...`, падал **до запуска sing-box**
+(`status=226/NAMESPACE`) и не мог прочитать конфиг приложения вовсе. Поэтому:
+
+* в `packaging/v2rayn-core.service` все три пути — абсолютные, шаблонизации при установке нет;
+  установленный unit **побайтово равен** дистрибутивному (это проверяет и `install.sh`, и
+  `install-sandbox-test.sh` шагом A2);
+* `scripts/lib/v2rayn-validate.sh::validate_unit_file` отвергает `%h`/`%u` в любой директиве
+  `[Service]` и сверяет `ExecStart`/`WorkingDirectory`/`ReadWritePaths` с home целевого
+  пользователя (`getent passwd`), так что «старый» unit с `%h` больше не установится от root;
+* юнит по-прежнему привязан к одному пользователю: `install.sh --user NAME` с именем, отличным
+  от `User=` в юните, отвергается (A-14). Другой пользователь — это правка `User=`/`Group=`,
+  трёх путей и трёх строк sudoers в дистрибутиве, а не флаг установки.
 
 Прежний каталог AUR-клиента `~/.local/share/v2rayN` форк **не считает своими данными и никогда
 не пишет в него**: при первом старте с пустым новым каталогом он только пишет в лог и в

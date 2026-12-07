@@ -275,6 +275,41 @@ regen_manifest "$SRC_P"
 expect_fail_msg "G4: unit с ExecStartPre отвергается allowlist'ом ключей" \
     'ExecStartPre' bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SRC_P" --allow-untrusted-source
 
+# --- G13…G16. Пути unit: %h и чужой home (W12-F, 226/NAMESPACE) --------------
+# В system-юните `%h`/`%u` разворачиваются в home/имя МЕНЕДЖЕРА (root), а не User=egsha
+# (systemd.unit(5); systemd#12389). Такой unit синтаксически валиден (visudo -cf и
+# systemd-analyze его принимают), но падает 226/NAMESPACE на mount namespacing ДО
+# запуска sing-box и не может прочитать config.json приложения. Старый валидатор
+# ТРЕБОВАЛ literal `-c %h/...`, то есть закреплял дефект контрактом; теперь требует
+# абсолютный home целевого пользователя.
+SRC_H="$TMP_SRC/tampered-percent-home"
+make_source_copy "$SRC_H"
+sed -i 's|/home/egsha/|%h/|g' "$SRC_H/packaging/v2rayn-core.service"
+regen_manifest "$SRC_H"
+expect_fail_msg "G13: unit с %h отвергается (home менеджера → 226/NAMESPACE)" \
+    '226/NAMESPACE' bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SRC_H" --allow-untrusted-source
+
+SRC_FH="$TMP_SRC/tampered-foreign-home"
+make_source_copy "$SRC_FH"
+sed -i 's|/home/egsha|/home/someoneelse|g' "$SRC_FH/packaging/v2rayn-core.service"
+regen_manifest "$SRC_FH"
+expect_fail_msg "G14: unit с чужим home отвергается (не config.json приложения)" \
+    'ExecStart не читает config.json' bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SRC_FH" --allow-untrusted-source
+
+SRC_RW="$TMP_SRC/tampered-readwrite"
+make_source_copy "$SRC_RW"
+sed -i 's|^ReadWritePaths=.*|ReadWritePaths=/tmp|' "$SRC_RW/packaging/v2rayn-core.service"
+regen_manifest "$SRC_RW"
+expect_fail_msg "G15: unit с ReadWritePaths вне данных отвергается (A-18)" \
+    'ReadWritePaths=/tmp' bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SRC_RW" --allow-untrusted-source
+
+SRC_WD="$TMP_SRC/tampered-workdir"
+make_source_copy "$SRC_WD"
+sed -i 's|^WorkingDirectory=-|WorkingDirectory=|' "$SRC_WD/packaging/v2rayn-core.service"
+regen_manifest "$SRC_WD"
+expect_fail_msg "G16: unit без A-07-префикса «-» в WorkingDirectory отвергается" \
+    'ожидалось -/home/egsha' bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SRC_WD" --allow-untrusted-source
+
 # --- G5…G12. Директивы включения sudoers (A-01, W10-F) ----------------------
 # `#` — комментарий ТОЛЬКО если это не директива включения: sudoers(5) (visudo
 # 1.9.17) принимает `#include`/`#includedir` («also accepted», совместимость с

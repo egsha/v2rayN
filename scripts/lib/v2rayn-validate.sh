@@ -99,13 +99,22 @@ validate_sudoers_file() {
     return 0
 }
 
-# validate_unit_file FILE USER GROUP APP_DIR
+# validate_unit_file FILE USER GROUP APP_DIR [USER_HOME]
 #   Allowlist ключей + точные значения критичных: ровно один ExecStart на
 #   $APP_DIR/bin/sing_box/sing-box, User/Group — целевой пользователь (НЕ root),
 #   NoNewPrivileges=yes, ровно две capabilities. Любой незнакомый ключ
 #   (ExecStartPre/EnvironmentFile/DynamicUser/...) отвергается: unit ставит root.
+#
+#   W12-F (226/NAMESPACE): пути данных — ТОЛЬКО абсолютные. `%h`/`%u` в system-юните
+#   разворачиваются в home/имя МЕНЕДЖЕРА (root), а не `User=` (systemd.unit(5);
+#   systemd#12389): установленный unit получал /root/.local/share/..., падал на
+#   mount namespacing до запуска sing-box (status=226/NAMESPACE) и не мог прочитать
+#   config.json приложения. Поэтому `%h`/`%u` отвергаются где угодно в [Service], а
+#   ExecStart/WorkingDirectory/ReadWritePaths сверяются с home целевого пользователя
+#   (getent; 5-й аргумент — если home уже вычислен вызывающим).
 validate_unit_file() {
     local file=$1 user=$2 group=$3 app_dir=$4
+    local user_home=${5-}
     local line section kv key value allowed
     local n_exec=0 n_user=0 n_group=0 n_nnp=0 n_ambient=0 n_bounding=0 n_type=0
     local -A seen=()
@@ -115,6 +124,15 @@ validate_unit_file() {
         return 1
     fi
     [[ $user != root ]] || { printf 'unit: TARGET_USER не может быть root\n' >&2; return 1; }
+    if [[ -z $user_home ]]; then
+        user_home=$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)
+    fi
+    if [[ -z $user_home ]]; then
+        printf 'unit: не удалось определить домашний каталог пользователя %s (getent)\n' "$user" >&2
+        return 1
+    fi
+
+    local data_root="$user_home/.local/share/v2rayN-Liberty"
 
     while IFS=$'\t' read -r section kv; do
         [[ -n $kv ]] || continue
@@ -141,6 +159,13 @@ validate_unit_file() {
                 ;;
         esac
         [[ $section == Service ]] || continue
+        # W12-F: `%h`/`%u` в system-юните — home/имя менеджера (root), а не User=.
+        # Такой unit установился бы синтаксически валидным и умер на 226/NAMESPACE.
+        if [[ $value == *'%h'* || $value == *'%u'* ]]; then
+            printf 'unit: %s=%s содержит %%h/%%u — в system-юните это home/имя менеджера (root), а не %s (systemd.unit(5); systemd#12389): служба падает 226/NAMESPACE. Нужен абсолютный путь %s\n' \
+                "$key" "$value" "$user" "$user_home" >&2
+            return 1
+        fi
         seen["$key"]=$((${seen[$key]:-0} + 1))
         case $key in
             Type)
@@ -174,12 +199,17 @@ validate_unit_file() {
                 n_exec=$((n_exec + 1))
                 [[ $value == "$app_dir/bin/sing_box/sing-box "* ]] \
                     || { printf 'unit: ExecStart=%s — не %s/bin/sing_box/sing-box (R-02)\n' "$value" "$app_dir" >&2; return 1; }
-                [[ $value == *'-c %h/.local/share/v2rayN-Liberty/binConfigs/config.json'* ]] \
-                    || { printf 'unit: ExecStart не читает config.json приложения: %s\n' "$value" >&2; return 1; }
+                # W12-F: конфиг — ровно $data_root/binConfigs/config.json (абсолютный путь).
+                [[ " $value " == *" -c $data_root/binConfigs/config.json "* ]] \
+                    || { printf 'unit: ExecStart не читает config.json приложения (%s/binConfigs/config.json): %s\n' "$data_root" "$value" >&2; return 1; }
                 ;;
             WorkingDirectory)
-                [[ $value == *'/.local/share/v2rayN-Liberty/binConfigs' ]] \
-                    || { printf 'unit: WorkingDirectory=%s — не каталог binConfigs приложения\n' "$value" >&2; return 1; }
+                [[ $value == "-$data_root/binConfigs" ]] \
+                    || { printf 'unit: WorkingDirectory=%s — ожидалось -%s/binConfigs\n' "$value" "$data_root" >&2; return 1; }
+                ;;
+            ReadWritePaths)
+                [[ $value == "$data_root" ]] \
+                    || { printf 'unit: ReadWritePaths=%s — ожидалось %s (A-18)\n' "$value" "$data_root" >&2; return 1; }
                 ;;
         esac
         if ((${seen[$key]} > 1)); then

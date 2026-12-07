@@ -24,12 +24,21 @@ Group=egsha
 # The application writes the config here (ServiceLib: DataHome → LocalApplicationData/v2rayN-Liberty,
 # D5/G-04 implemented in W04-F). The app verifies at runtime that the config path in ExecStart
 # equals its own -- see CoreServiceSpec.ParseUnitConfigPath / IsUnitConfigPathConsistent.
+#
+# W12-F: the home directory is written LITERALLY, never as the `%h` specifier. In a system
+# unit `%h`/`%u` expand to the home/name of the MANAGER (root), not of `User=` below
+# (systemd.unit(5), systemd#12389). With `%h` the unit resolved to
+# /root/.local/share/v2rayN-Liberty, failed to set up mount namespacing and died BEFORE
+# sing-box started: `status=226/NAMESPACE` in journalctl (found in W12, 07.12.2026).
+# The unit is user-specific anyway (install.sh A-14 refuses `--user` with another name), so
+# the absolute path is the honest form; `scripts/lib/v2rayn-validate.sh` rejects any `%h`/`%u`.
+#
 # A-07 (audit W09): the leading `-` makes a missing binConfigs non-fatal for systemd.
 # The directory appears when the application writes its first config, so `enable --now`
 # before the first app run must not die on CHDIR. W11 preflight still checks that
 # config.json exists before starting the unit (a missing config means sing-box exits 1).
-WorkingDirectory=-%h/.local/share/v2rayN-Liberty/binConfigs
-ExecStart=/opt/v2rayn-liberty/bin/sing_box/sing-box run -c %h/.local/share/v2rayN-Liberty/binConfigs/config.json --disable-color
+WorkingDirectory=-/home/egsha/.local/share/v2rayN-Liberty/binConfigs
+ExecStart=/opt/v2rayn-liberty/bin/sing_box/sing-box run -c /home/egsha/.local/share/v2rayN-Liberty/binConfigs/config.json --disable-color
 
 # TUN + routes need CAP_NET_ADMIN; raw sockets (ICMP/ping in rules) need CAP_NET_RAW.
 # Evidence (W04-S 06.12.2026, packaging/README.md §6): sing-box 1.14.8 started with
@@ -49,9 +58,11 @@ NoNewPrivileges=yes
 # A-18 (audit W09): defense-in-depth for a process holding CAP_NET_ADMIN.
 # Everything the core writes lives in <data>/bin (cache.db; config.json is read-only
 # for it), so /usr, /boot, /etc and the rest of $HOME can be read-only for the service.
+# W12-F: literal path (no `%h`) — the mount namespace is set up with the manager's home
+# otherwise, and systemd dies with 226/NAMESPACE before sing-box is executed.
 ProtectSystem=full
 ProtectHome=read-only
-ReadWritePaths=%h/.local/share/v2rayN-Liberty
+ReadWritePaths=/home/egsha/.local/share/v2rayN-Liberty
 PrivateTmp=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

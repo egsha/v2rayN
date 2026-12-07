@@ -83,22 +83,37 @@ public static class CoreServiceSpec
     public const string CoreBinaryPath = "/opt/v2rayn-liberty/bin/sing_box/sing-box";
 
     /// <summary>
-    ///     Data directory template; <c>%h</c> is the home of the unit's <c>User=</c>.
-    ///     It mirrors the directory <see cref="Common.DataHome" /> selects on Linux
-    ///     (<c>Utils.cs</c>: <c>LocalApplicationData/v2rayN-Liberty</c>, D5/G-04). The name comes
-    ///     from <see cref="Common.DataHome.LinuxDirectoryName" />, so code and unit cannot drift;
+    ///     User the packaged unit is built for: <c>User=</c>/<c>Group=</c> in
+    ///     <c>packaging/v2rayn-core.service</c>. <c>scripts/install.sh</c> refuses <c>--user</c>
+    ///     with any other name (A-14), so the unit and this constant cannot drift apart.
+    /// </summary>
+    public const string UnitUser = "egsha";
+
+    /// <summary>
+    ///     Home directory of <see cref="UnitUser" />, written into the unit literally.
+    ///     The <c>%h</c> specifier must NOT be used: in a system unit it is the home of the
+    ///     *manager* (root), not of <c>User=</c> (systemd.unit(5), systemd#12389). With
+    ///     <c>%h</c> the installed unit resolved to <c>/root/.local/share/...</c> and failed
+    ///     with <c>226/NAMESPACE</c> before sing-box was even started (W12-F, 07.12.2026).
+    /// </summary>
+    public const string UnitHomeDirectory = "/home/" + UnitUser;
+
+    /// <summary>
+    ///     Data directory of the unit: the same directory the application selects on Linux
+    ///     (<see cref="Common.DataHome" />, D5/G-04). Its name comes from
+    ///     <see cref="Common.DataHome.LinuxDirectoryName" />, so code and unit cannot drift;
     ///     the app additionally verifies the pair at runtime (<see cref="ParseUnitConfigPath" />).
     /// </summary>
-    public const string DataRootTemplate = "%h/.local/share/" + DataHome.LinuxDirectoryName;
+    public const string UnitDataDirectory = UnitHomeDirectory + "/.local/share/" + DataHome.LinuxDirectoryName;
 
     /// <summary>Config file name written by the application (<c>Global.CoreConfigFileName</c>).</summary>
     public const string CoreConfigFileName = "config.json";
 
     /// <summary>Config path consumed by the unit (identical to the file the app writes).</summary>
-    public const string UnitConfigPath = DataRootTemplate + "/binConfigs/" + CoreConfigFileName;
+    public const string UnitConfigPath = UnitDataDirectory + "/binConfigs/" + CoreConfigFileName;
 
     /// <summary>Working directory of the unit; matches the core launch working directory of the app.</summary>
-    public const string UnitWorkingDirectory = DataRootTemplate + "/binConfigs";
+    public const string UnitWorkingDirectory = UnitDataDirectory + "/binConfigs";
 
     /// <summary>Exact <c>ExecStart=</c> line of <c>packaging/v2rayn-core.service</c>.</summary>
     public const string UnitExecStart =
@@ -134,10 +149,12 @@ public static class CoreServiceSpec
 
     /// <summary>
     ///     Extracts the config path from the unit's <c>ExecStart=</c> line (the argument after
-    ///     <c>-c</c>), expanding the <c>%h</c> specifier with the home of the running user.
+    ///     <c>-c</c>) exactly as written. No systemd specifier is expanded: in a system unit
+    ///     <c>%h</c> is the home of the *manager* (root), so a line that still contains one is
+    ///     not the config the app writes — see <see cref="ContainsSystemdSpecifier" />.
     ///     Returns <c>null</c> when the line is not the expected sing-box invocation.
     /// </summary>
-    public static string? ParseUnitConfigPath(string? execStartLine, string homePath)
+    public static string? ParseUnitConfigPath(string? execStartLine)
     {
         if (execStartLine.IsNullOrEmpty())
         {
@@ -158,8 +175,20 @@ public static class CoreServiceSpec
             return null;
         }
 
-        return tokens[index + 1].Replace("%h", homePath, StringComparison.Ordinal);
+        return tokens[index + 1];
     }
+
+    /// <summary>
+    ///     True when the value still carries a systemd specifier (<c>%h</c>/<c>%u</c>/...).
+    ///     Such a unit is unusable as a system unit: the manager expands its OWN home (root),
+    ///     the mount namespace points at <c>/root/.local/share/...</c> and the service fails
+    ///     with <c>226/NAMESPACE</c> before sing-box starts (W12-F, systemd#12389). The app
+    ///     must refuse it loudly instead of reporting "consistent" and letting
+    ///     <c>systemctl restart</c> fail without a reason — reinstall from a fixed
+    ///     distribution (<c>docs/runbook.md</c> §9(b)).
+    /// </summary>
+    public static bool ContainsSystemdSpecifier(string? value)
+        => !value.IsNullOrEmpty() && value.Contains('%', StringComparison.Ordinal);
 
     /// <summary>Parses the output of <c>systemctl is-active v2rayn-core.service</c>.</summary>
     public static ECoreServiceState ParseIsActive(string? standardOutput, int exitCode)
@@ -270,12 +299,24 @@ public class CoreServiceController
         {
             var execStart = File.ReadAllLines(unitFile)
                 .FirstOrDefault(line => line.TrimStart().StartsWith("ExecStart=", StringComparison.Ordinal));
-            var homePath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            unitConfigPath = CoreServiceSpec.ParseUnitConfigPath(execStart, homePath);
+            unitConfigPath = CoreServiceSpec.ParseUnitConfigPath(execStart);
         }
         catch (Exception ex)
         {
             Logging.SaveLog(_tag, ex);
+            return false;
+        }
+
+        // W12-F: a stale unit with `%h` must be rejected, not "confirmed": systemd expands the
+        // specifier to the manager's home (/root), so the service dies with 226/NAMESPACE and
+        // the app's config is never read. Saying "consistent" here would turn a clearly diagnosable
+        // defect into an unexplained restart failure.
+        if (CoreServiceSpec.ContainsSystemdSpecifier(unitConfigPath))
+        {
+            Logging.SaveLog(
+                $"{_tag}: installed unit {unitFile} still uses a systemd specifier in ExecStart ('{unitConfigPath}'): " +
+                "in a system unit %h is the manager's home (/root), the service fails with 226/NAMESPACE before sing-box starts. " +
+                "Reinstall from the fixed distribution (docs/runbook.md §9b).");
             return false;
         }
 

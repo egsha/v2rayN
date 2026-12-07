@@ -111,7 +111,11 @@ public static class DataHome
             : Normalize(value, HomeDirectory(), Environment.CurrentDirectory);
     }
 
-    /// <summary>Home directory of the current user: the source of <c>~</c> expansion and of <c>%h</c> in units.</summary>
+    /// <summary>
+    ///     Home directory of the current user: the source of <c>~</c> expansion in paths.
+    ///     The unit does NOT use the <c>%h</c> specifier: in a system unit it means the home of
+    ///     the manager (root), so <c>CoreServiceSpec.UnitHomeDirectory</c> is written literally.
+    /// </summary>
     public static string HomeDirectory()
         => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 

@@ -256,7 +256,10 @@ guard_target_user() {
     if [[ $TARGET_USER != "$unit_user" ]]; then
         die "--user $TARGET_USER не поддерживается: unit и sudoers собраны для '$unit_user'.
   Иначе установка молча создала бы службу и NOPASSWD-правило для '$unit_user' (A-14).
-  Шаблонизация unit/sudoers — W12; сейчас допустимо только --user $unit_user."
+  W12-F: unit содержит абсолютный home '$unit_user' (шаблон %h в system-юните
+  разворачивается в /root и даёт 226/NAMESPACE), поэтому другой пользователь — это
+  правка User=/Group=, путей и трёх строк sudoers в дистрибутиве, а не флаг --user.
+  Допустимо только --user $unit_user."
     fi
 }
 
@@ -316,8 +319,10 @@ validate_payload() {
         || die "sudoers дистрибутива не совпадает с эталоном R-01 (A-01): $SOURCE/packaging/sudoers.d/90-v2rayn-liberty"
     # A-01(2): unit устанавливается от root — allowlist ключей, ровно один ExecStart,
     # User/Group целевого пользователя, NoNewPrivileges, ровно две capability.
+    # W12-F: пути в unit абсолютные (`%h` в system-юните = home менеджера, 226/NAMESPACE),
+    # поэтому валидатору передаётся home целевого пользователя для точной сверки.
     validate_unit_file "$SOURCE/packaging/v2rayn-core.service" \
-        "$TARGET_USER" "$TARGET_GROUP" "$APP_DIR" \
+        "$TARGET_USER" "$TARGET_GROUP" "$APP_DIR" "$TARGET_HOME" \
         || die "unit дистрибутива не прошёл структурную проверку (A-01): $SOURCE/packaging/v2rayn-core.service"
 
     command -v visudo >/dev/null || die "visudo не найден: проверка sudoers невозможна"
