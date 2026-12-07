@@ -2043,4 +2043,13 @@
   <data name="TunServiceStartFailed" xml:space="preserve">
     <value>Не удалось запустить {0}: {1}</value>
   </data>
+  <data name="LocalPortInUse" xml:space="preserve">
+    <value>Порт {0} занят{1} — вероятно, другой VPN-клиент; освободите порт или измените локальный порт</value>
+  </data>
+  <data name="LocalPortOwnerSuffix" xml:space="preserve">
+    <value> (процесс {0}, {1})</value>
+  </data>
+  <data name="SpeedtestNoLocalPort" xml:space="preserve">
+    <value>Нет свободного локального порта для временного ядра теста — узел пропущен</value>
+  </data>
 </root>

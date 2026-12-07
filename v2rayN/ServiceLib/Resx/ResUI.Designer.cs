@@ -5831,5 +5831,32 @@ namespace ServiceLib.Resx {
                 return ResourceManager.GetString("XdriveService", resourceCulture);
             }
         }
+        
+        /// <summary>
+        ///   查找类似 Port {0} is already in use{1} — probably another VPN client 的本地化字符串。
+        /// </summary>
+        public static string LocalPortInUse {
+            get {
+                return ResourceManager.GetString("LocalPortInUse", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似  (process {0}, {1}) 的本地化字符串。
+        /// </summary>
+        public static string LocalPortOwnerSuffix {
+            get {
+                return ResourceManager.GetString("LocalPortOwnerSuffix", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 No free local port for a temporary test core 的本地化字符串。
+        /// </summary>
+        public static string SpeedtestNoLocalPort {
+            get {
+                return ResourceManager.GetString("SpeedtestNoLocalPort", resourceCulture);
+            }
+        }
     }
 }

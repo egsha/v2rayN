@@ -340,6 +340,8 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
             {
                 await processService?.StopAsync();
             }
+            // W12-F3: резервирования портов живут только пока живёт временное ядро.
+            TempCorePortAllocator.Release(selecteds);
         }
         return true;
     }
@@ -431,6 +433,7 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
             {
                 await processService?.StopAsync();
             }
+            TempCorePortAllocator.Release(selecteds);
         }
         return true;
     }
@@ -494,6 +497,8 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
                 {
                     await processService.StopAsync();
                 }
+                // W12-F3: порт временного ядра этого узла больше не нужен.
+                TempCorePortAllocator.Release(it.Port);
             }
         });
     }

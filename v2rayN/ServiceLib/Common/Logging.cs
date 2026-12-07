@@ -38,6 +38,33 @@ public class Logging
         _logger1.Info(strContent);
     }
 
+    /// <summary>
+    ///     W12-F3: диагностика, которая не должна шуметь в INFO. Используется для ожидаемых,
+    ///     самовосстанавливающихся состояний (ядро ещё не поднялось, опрос Clash API не отвечает).
+    /// </summary>
+    public static void SaveLogDebug(string strContent)
+    {
+        if (!LogManager.IsLoggingEnabled())
+        {
+            return;
+        }
+
+        _logger1.Debug(strContent);
+    }
+
+    /// <summary>
+    ///     W12-F3: одна сводка о повторяющейся проблеме вместо строки на каждую попытку.
+    /// </summary>
+    public static void SaveLogWarn(string strContent)
+    {
+        if (!LogManager.IsLoggingEnabled())
+        {
+            return;
+        }
+
+        _logger1.Warn(strContent);
+    }
+
     public static void SaveLog(string strTitle, Exception ex)
     {
         if (!LogManager.IsLoggingEnabled())

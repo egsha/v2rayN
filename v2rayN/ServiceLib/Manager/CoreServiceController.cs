@@ -1,3 +1,4 @@
+using System.Globalization;
 using CliWrap;
 using CliWrap.Buffered;
 
@@ -369,6 +370,19 @@ public class CoreServiceController
 
     /// <summary>True when the unit is active (or about to be).</summary>
     public async Task<bool> IsActiveAsync() => await GetStateAsync() is ECoreServiceState.Active or ECoreServiceState.Activating;
+
+    /// <summary>
+    ///     W12-F3: MainPID of the unit (0 when not running). <c>systemctl show</c> is readable without
+    ///     escalation, so the pre-start port check can tell the unit's own core from a foreign
+    ///     process sitting on the same port.
+    /// </summary>
+    public async Task<int> GetMainPidAsync()
+    {
+        var result = await RunAsync(CoreServiceSpec.SystemctlPath,
+            ["show", "-p", "MainPID", "--value", CoreServiceSpec.ServiceName]);
+        var output = result.Output.Trim().Split('\n').LastOrDefault()?.Trim();
+        return int.TryParse(output, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid) ? pid : 0;
+    }
 
     private static async Task<CoreServiceCommandResult> RunAsync(string fileName, IEnumerable<string> arguments)
     {

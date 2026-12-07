@@ -129,23 +129,37 @@ public static class CoreConfigHandler
         return result;
     }
 
-    public static async Task<RetResult> GenerateClientSpeedtestConfig(Config config, CoreConfigContext context, ServerTestItem testItem, string fileName)
+    public static Task<RetResult> GenerateClientSpeedtestConfig(Config config, CoreConfigContext context, ServerTestItem testItem, string fileName)
+        => GenerateClientSpeedtestConfig(config, context, testItem, fileName, () => TempCorePortAllocator.TryAllocate());
+
+    internal static async Task<RetResult> GenerateClientSpeedtestConfig(Config config, CoreConfigContext context,
+        ServerTestItem testItem, string fileName, Func<int?> allocatePort)
     {
         var result = new RetResult();
-        var initPort = AppManager.Instance.GetLocalPort(EInboundProtocol.speedtest);
-        var port = Utils.GetFreePort(initPort + testItem.QueueNum);
-        testItem.Port = port;
+
+        // W12-F3: временное ядро теста не имеет права занимать порты приложения (10808/10814):
+        // конфликт с рабочим входом/Clash API валит и тест, и службу. Берём эфемерный порт у ОС.
+        var port = allocatePort();
+        if (port is null)
+        {
+            var message = ResUI.SpeedtestNoLocalPort;
+            Logging.SaveLog($"{_tag}: {message}");
+            result.Msg = message;
+            return result;
+        }
+        testItem.Port = port.Value;
 
         if (context.RunCoreType == ECoreType.sing_box)
         {
-            result = new CoreConfigSingboxService(context).GenerateClientSpeedtestConfig(port);
+            result = new CoreConfigSingboxService(context).GenerateClientSpeedtestConfig(port.Value);
         }
         else
         {
-            result = new CoreConfigV2rayService(context).GenerateClientSpeedtestConfig(port);
+            result = new CoreConfigV2rayService(context).GenerateClientSpeedtestConfig(port.Value);
         }
         if (result.Success != true)
         {
+            TempCorePortAllocator.Release(port.Value);
             return result;
         }
 

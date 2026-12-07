@@ -125,6 +125,8 @@ public sealed class NetworkSpeedtestProbe : ISpeedtestTargetProbe
                     Logging.SaveLog($"{_tag}: failed to stop the test core for {target.IndexId}", ex);
                 }
             }
+            // W12-F3: изолированный порт этого прогона освобождается вместе с ядром.
+            TempCorePortAllocator.Release(testItem.Port);
         }
     }
 

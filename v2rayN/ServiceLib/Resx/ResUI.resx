@@ -2043,4 +2043,13 @@ The "Get Certificate" action may fail if a self-signed certificate is used or if
   <data name="TunServiceStartFailed" xml:space="preserve">
     <value>Failed to start {0}: {1}</value>
   </data>
+  <data name="LocalPortInUse" xml:space="preserve">
+    <value>Port {0} is already in use{1} — probably another VPN client; free the port or change the local port</value>
+  </data>
+  <data name="LocalPortOwnerSuffix" xml:space="preserve">
+    <value> (process {0}, {1})</value>
+  </data>
+  <data name="SpeedtestNoLocalPort" xml:space="preserve">
+    <value>No free local port for a temporary test core — the node is skipped</value>
+  </data>
 </root>

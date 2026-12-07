@@ -29,6 +29,13 @@ public sealed class CoreInfoManager
         return _coreInfo ?? [];
     }
 
+    /// <summary>
+    ///     Ядра, которые поставляются в дистрибутиве. У нас sing-box-only (см.
+    ///     <c>packaging/core-manifest.json</c>): отсутствие остальных ядер — штатное состояние,
+    ///     а не дефект, и не должно шуметь в INFO на каждом запуске (W12-F3).
+    /// </summary>
+    public static bool IsShippedCore(ECoreType? coreType) => coreType == ECoreType.sing_box;
+
     public string GetCoreExecFile(CoreInfo? coreInfo, out string msg)
     {
         var fileName = string.Empty;
@@ -45,7 +52,16 @@ public sealed class CoreInfoManager
         if (fileName.IsNullOrEmpty())
         {
             msg = string.Format(ResUI.NotFoundCore, Utils.GetBinPath("", coreInfo?.CoreType.ToString()), coreInfo?.CoreExes?.LastOrDefault(), coreInfo?.Url);
-            Logging.SaveLog(msg);
+            // W12-F3: «xray not found» в sing-box-only дистрибутиве — ожидаемое состояние.
+            // Оставляем INFO только для поставляемых ядер; для остальных — DEBUG (без UI-шума).
+            if (IsShippedCore(coreInfo?.CoreType))
+            {
+                Logging.SaveLog(msg);
+            }
+            else
+            {
+                Logging.SaveLogDebug($"{msg} — ядро {coreInfo?.CoreType} не поставляется в дистрибутиве (sing-box-only)");
+            }
         }
         return fileName;
     }

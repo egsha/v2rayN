@@ -309,6 +309,17 @@ public class CoreManager
             }
             if (decision.Mode == ECoreLaunchMode.Service)
             {
+                // W12-F3: не запускаем bind-цикл вслепую. Если локальный порт уже занят чужим
+                // процессом (например, старый VPN-клиент держит 10808), systemd-рестарты дают
+                // start-limit-hit и невнятную ошибку. Один понятный отказ лучше пяти падений.
+                var portConflict = await DetectServicePortConflictAsync();
+                if (portConflict is not null)
+                {
+                    Logging.SaveLog($"{_tag}: {portConflict}");
+                    await UpdateFunc(true, portConflict);
+                    return false;
+                }
+
                 // The config has just been written; the unit reads the same fixed path.
                 var result = await CoreServiceController.Instance.RestartAsync();
                 if (!result.Success)
@@ -383,6 +394,37 @@ public class CoreManager
     private async Task UpdateFunc(bool notify, string msg)
     {
         await _updateFunc?.Invoke(notify, msg);
+    }
+
+    /// <summary>
+    ///     W12-F3: занят ли чужой процесс хотя бы один порт, который займёт служба (SOCKS/mixed
+    ///     и Clash API). Собственный MainPID юнита (служба уже активна) конфликтом не считается.
+    ///     Возвращает готовое сообщение пользователю либо <c>null</c>, если можно стартовать.
+    /// </summary>
+    private async Task<string?> DetectServicePortConflictAsync()
+    {
+        if (!Utils.IsLinux())
+        {
+            return null;
+        }
+
+        try
+        {
+            var controller = CoreServiceController.Instance;
+            var state = await controller.GetStateAsync();
+            var mainPid = await controller.GetMainPidAsync();
+            return CorePortGuard.FindConflict(
+                CorePortGuard.ServiceProxyPorts(_config),
+                mainPid,
+                state == ECoreServiceState.Active,
+                CoreServiceSpec.CoreBinaryPath);
+        }
+        catch (Exception ex)
+        {
+            // Проверка портов — защитная: её сбой не должен сам по себе запрещать запуск ядра.
+            Logging.SaveLogDebug($"{_tag}: пред-проверка портов не выполнена: {ex.Message}");
+            return null;
+        }
     }
 
     private static async Task WaitForTunProxyPort(CoreConfigContext? preContext)

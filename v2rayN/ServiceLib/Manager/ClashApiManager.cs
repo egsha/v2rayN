@@ -8,7 +8,111 @@ public sealed class ClashApiManager
     private static readonly Lazy<ClashApiManager> instance = new(() => new());
     public static ClashApiManager Instance => instance.Value;
 
-    private static string ApiUrl => ClashApiEndpoint.BaseUrl;
+    /// <summary>После стольких неудачных опросов подряд — ровно один WARN и включение backoff.</summary>
+    internal const int WarnAfterConsecutiveFailures = 3;
+
+    /// <summary>Базовый backoff опроса Clash API, когда ядро не отвечает.</summary>
+    internal static readonly TimeSpan FailureBackoffBase = TimeSpan.FromSeconds(15);
+
+    /// <summary>Потолок экспоненциального backoff.</summary>
+    internal static readonly TimeSpan FailureBackoffMax = TimeSpan.FromSeconds(60);
+
+    private static readonly Lock LogGate = new();
+    private static int _consecutiveFailures;
+    private static bool _warnEmitted;
+    private static DateTimeOffset _retryNotBefore = DateTimeOffset.MinValue;
+    private static TimeSpan _currentBackoff = FailureBackoffBase;
+    private static Func<string>? _baseUrlOverride;
+
+    private static string ApiUrl => _baseUrlOverride?.Invoke() ?? ClashApiEndpoint.BaseUrl;
+
+    #region quiet failure logging (W12-F3)
+
+    /// <summary>
+    ///     W12-F3: недоступное ядро — ожидаемое состояние (ядро ещё стартует или остановлено),
+    ///     а не авария. Раньше каждый опрос писал <c>ERROR SocketException: Connection refused</c>
+    ///     со стектрейсом (11:03:46–52 в журнале живого запуска). Теперь первый провал — одна
+    ///     DEBUG-строка без стектрейса, после <see cref="WarnAfterConsecutiveFailures" /> подряд —
+    ///     один WARN, дальше тишина до восстановления или следующего backoff-окна.
+    /// </summary>
+    internal static void LogApiFailure(string operation, Exception ex)
+    {
+        lock (LogGate)
+        {
+            _consecutiveFailures++;
+            if (_consecutiveFailures == 1)
+            {
+                Logging.SaveLogDebug(
+                    $"{_tag}: Clash API недоступен ({operation}: {ex.GetType().Name}: {ex.Message}) — ожидание ядра");
+            }
+            else if (_consecutiveFailures == WarnAfterConsecutiveFailures && !_warnEmitted)
+            {
+                _warnEmitted = true;
+                Logging.SaveLogWarn(
+                    $"{_tag}: Clash API недоступен {_consecutiveFailures} опросов подряд ({operation}: {ex.Message}) — проверьте, что ядро запущено");
+                StartBackoffWindow();
+            }
+            else if (_consecutiveFailures > WarnAfterConsecutiveFailures)
+            {
+                // Экспоненциальный backoff: каждый следующий провал отодвигает следующую попытку.
+                StartBackoffWindow();
+            }
+        }
+    }
+
+    /// <summary>Успешный ответ сбрасывает счётчик и backoff; строка — только при восстановлении.</summary>
+    internal static void LogApiSuccess(string operation)
+    {
+        lock (LogGate)
+        {
+            if (_consecutiveFailures > 0)
+            {
+                Logging.SaveLogDebug(
+                    $"{_tag}: Clash API снова отвечает ({operation}) после {_consecutiveFailures} неудачных опросов");
+            }
+            _consecutiveFailures = 0;
+            _warnEmitted = false;
+            _currentBackoff = FailureBackoffBase;
+            _retryNotBefore = DateTimeOffset.MinValue;
+        }
+    }
+
+    /// <summary>True, пока действует backoff-окно: опрос пропускается без сетевого запроса.</summary>
+    internal static bool InFailureBackoff()
+    {
+        lock (LogGate)
+        {
+            return DateTimeOffset.UtcNow < _retryNotBefore;
+        }
+    }
+
+    /// <summary>Счётчик подряд идущих неудач (диагностика/тесты).</summary>
+    internal static int ConsecutiveFailures => _consecutiveFailures;
+
+    /// <summary>Подмена адреса API в тестах (закрытый порт вместо ClashApiEndpoint).</summary>
+    internal static void SetBaseUrlForTests(string? baseUrl) => _baseUrlOverride = baseUrl is null ? null : () => baseUrl;
+
+    /// <summary>Сброс состояния логирования/backoff (тесты и новый запуск ядра).</summary>
+    internal static void ResetFailureStateForTests()
+    {
+        lock (LogGate)
+        {
+            _consecutiveFailures = 0;
+            _warnEmitted = false;
+            _currentBackoff = FailureBackoffBase;
+            _retryNotBefore = DateTimeOffset.MinValue;
+            _baseUrlOverride = null;
+        }
+    }
+
+    private static void StartBackoffWindow()
+    {
+        var next = _currentBackoff * 2;
+        _currentBackoff = next > FailureBackoffMax ? FailureBackoffMax : next;
+        _retryNotBefore = DateTimeOffset.UtcNow + _currentBackoff;
+    }
+
+    #endregion quiet failure logging (W12-F3)
 
     /// <summary>
     ///     G-13: каждый запрос к Clash API несёт <c>Authorization: Bearer &lt;secret&gt;</c> — ядро
@@ -24,7 +128,14 @@ public sealed class ClashApiManager
 
     public async Task<ClashItem?> GetProxies()
     {
+        // W12-F3: в backoff-окне не дёргаем сеть на каждый тик UI — ядро ещё не поднялось.
+        if (InFailureBackoff())
+        {
+            return null;
+        }
+
         using var httpClient = CreateClient();
+        Exception? lastError = null;
         for (var i = 0; i < 3; i++)
         {
             ClashProxies? clashProxies = null;
@@ -46,15 +157,20 @@ public sealed class ClashApiManager
             }
             catch (Exception ex)
             {
-                Logging.SaveLog(_tag, ex);
+                // W12-F3: без ERROR и стектрейса на каждую попытку — уровень решает LogApiFailure.
+                lastError = ex;
             }
 
             if (clashProxies is null && clashProviders is null)
             {
-                await Task.Delay(2000);
+                if (i < 2)
+                {
+                    await Task.Delay(2000);
+                }
                 continue;
             }
 
+            LogApiSuccess("proxies");
             var item = new ClashItem();
             if (clashProxies?.proxies is { Count: > 0 } proxies)
             {
@@ -79,6 +195,10 @@ public sealed class ClashApiManager
             return item;
         }
 
+        if (lastError is not null)
+        {
+            LogApiFailure("proxies", lastError);
+        }
         return null;
     }
 
@@ -113,6 +233,7 @@ public sealed class ClashApiManager
             using var httpClient = CreateClient();
             var result = await httpClient.GetStringAsync(url);
             var jsonObject = JsonUtils.ParseJson(result) as JsonObject;
+            LogApiSuccess("delay");
             return jsonObject?["delay"] is { } n && n.GetValueKind() == JsonValueKind.Number &&
                    n.GetValue<JsonElement>().TryGetInt32(out var v)
                 ? v
@@ -120,7 +241,7 @@ public sealed class ClashApiManager
         }
         catch (Exception ex)
         {
-            Logging.SaveLog(_tag, ex);
+            LogApiFailure("delay", ex);
         }
         return -1;
     }
@@ -145,13 +266,14 @@ public sealed class ClashApiManager
             using var response = await httpClient.PutAsync(url, content);
             if (response.IsSuccessStatusCode)
             {
+                LogApiSuccess("set-proxy");
                 return true;
             }
             Logging.SaveLog($"{_tag}: PUT /proxies/{groupName} -> {(int)response.StatusCode} {response.ReasonPhrase}");
         }
         catch (Exception ex)
         {
-            Logging.SaveLog(_tag, ex);
+            LogApiFailure("set-proxy", ex);
         }
         return false;
     }
@@ -177,10 +299,11 @@ public sealed class ClashApiManager
             var byteContent = new ByteArrayContent(buffer);
             byteContent.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             await httpClient.PatchAsync(urlBase, byteContent);
+            LogApiSuccess("update-config");
         }
         catch (Exception ex)
         {
-            Logging.SaveLog(_tag, ex);
+            LogApiFailure("update-config", ex);
         }
     }
 
@@ -214,12 +337,17 @@ public sealed class ClashApiManager
 
     public async Task<JsonObject> GetConfig()
     {
+        if (InFailureBackoff())
+        {
+            return new JsonObject();
+        }
         try
         {
             var url = $"{ApiUrl}/configs";
             using var httpClient = CreateClient();
             var result = await httpClient.GetStringAsync(url);
             var jsonNode = JsonUtils.ParseJson(result);
+            LogApiSuccess("config");
             if (jsonNode is not JsonObject jsonObject)
             {
                 return new JsonObject();
@@ -228,25 +356,29 @@ public sealed class ClashApiManager
         }
         catch (Exception ex)
         {
-            Logging.SaveLog(_tag, ex);
+            LogApiFailure("config", ex);
         }
         return new JsonObject();
     }
 
     public async Task<ClashConnections?> GetConnections()
     {
+        if (InFailureBackoff())
+        {
+            return null;
+        }
         try
         {
             var url = $"{ApiUrl}/connections";
             using var httpClient = CreateClient();
             var result = await httpClient.GetStringAsync(url);
             var clashConnections = JsonUtils.Deserialize<ClashConnections>(result);
-
+            LogApiSuccess("connections");
             return clashConnections;
         }
         catch (Exception ex)
         {
-            Logging.SaveLog(_tag, ex);
+            LogApiFailure("connections", ex);
         }
 
         return null;
@@ -259,10 +391,11 @@ public sealed class ClashApiManager
             var url = $"{ApiUrl}/connections/{id}";
             using var httpClient = CreateClient();
             await httpClient.DeleteAsync(url);
+            LogApiSuccess("close-connection");
         }
         catch (Exception ex)
         {
-            Logging.SaveLog(_tag, ex);
+            LogApiFailure("close-connection", ex);
         }
     }
 }

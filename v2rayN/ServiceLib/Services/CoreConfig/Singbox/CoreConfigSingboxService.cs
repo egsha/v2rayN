@@ -93,14 +93,10 @@ public partial class CoreConfigSingboxService(CoreConfigContext context)
                 return ret;
             }
 
-            var (lstIpEndPoints, lstTcpConns) = Utils.GetActiveNetworkInfo();
-
             GenLog();
             GenMinimizedDns();
             _coreConfig.inbounds.Clear();
             _coreConfig.outbounds.RemoveAt(0);
-
-            var initPort = AppManager.Instance.GetLocalPort(EInboundProtocol.speedtest);
 
             foreach (var it in selecteds)
             {
@@ -119,30 +115,16 @@ public partial class CoreConfigSingboxService(CoreConfigContext context)
                     continue;
                 }
 
-                //find unused port
-                var port = initPort;
-                for (var k = initPort; k < Global.MaxPort; k++)
+                // W12-F3: изолированный эфемерный порт вместо базы speedtest + шаг по занятым.
+                // Порт приложения (10808/10814) временное ядро не получает никогда; если портов
+                // нет — узел пропускается с причиной (AllowTest остаётся false → UI «пропущен»).
+                var port = TempCorePortAllocator.TryAllocate();
+                if (port is null)
                 {
-                    if (lstIpEndPoints?.FindIndex(_it => _it.Port == k) >= 0)
-                    {
-                        continue;
-                    }
-                    if (lstTcpConns?.FindIndex(_it => _it.LocalEndPoint.Port == k) >= 0)
-                    {
-                        continue;
-                    }
-                    //found
-                    port = k;
-                    initPort = port + 1;
-                    break;
-                }
-
-                //Port In Used
-                if (lstIpEndPoints?.FindIndex(_it => _it.Port == port) >= 0)
-                {
+                    Logging.SaveLog($"{_tag}: нет свободного локального порта для временного ядра узла {it.IndexId} — узел пропущен");
                     continue;
                 }
-                it.Port = port;
+                it.Port = port.Value;
                 it.AllowTest = true;
 
                 //inbound
