@@ -444,6 +444,25 @@ expect_fail_msg "J8: uninstall не восстанавливает бэкап su
 check "J9: в установленном sudoers нет директивы include" \
     test "$(grep -c '^#include' "$SB_J2/etc/sudoers.d/90-v2rayn-liberty" || true)" = "0"
 
+# W12-F: бэкап может содержать unit до-W12-F, где home записан через `%h` (в system-юните
+# это home менеджера → 226/NAMESPACE). Новый install.sh такой unit не примет (G13), но
+# uninstall обязан вернуть «состояние ДО установки» — иначе откат деплоя невозможен.
+# Проверяем, что восстановление проходит (ALLOW_LEGACY_HOME=1), структурные проверки
+# (allowlist/User≠root/capabilities/ExecStart → $APP_DIR) остаются включёнными.
+SB_J3=$(mktemp -d)
+seed_preinstall "$SB_J3"
+expect "J10: install для проверки восстановления legacy-unit (%h)" install_sb "$SB_J3"
+BACKUP_J3=$(find "$SB_J3/var/lib/v2rayn-liberty/backups" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+sed -i 's|/home/egsha/|%h/|g' "$BACKUP_J3/files/etc/systemd/system/v2rayn-core.service"
+expect "J11: uninstall восстанавливает legacy-unit из бэкапа (ALLOW_LEGACY_HOME)" \
+    uninstall_sb "$SB_J3"
+legacy_unit_restored() {
+    grep -q 'ExecStart=.*-c %h/.local/share/v2rayN-Liberty/binConfigs/config.json' \
+        "$SB_J3/etc/systemd/system/v2rayn-core.service"
+}
+check "J12: восстановленный unit — исторический (%h), как «состояние ДО установки»" \
+    legacy_unit_restored
+
 # --- K. --user для другого имени (A-14) ------------------------------------
 expect_fail_msg "K1: --user с чужим именем отвергается (A-14)" 'A-14' \
     bash "$SCRIPTS_DIR/install.sh" --root "$(mktemp -d)" --source "$SOURCE" \
@@ -558,7 +577,7 @@ check "P8: родительские каталоги проходимы и пр�
     test "$(stat -c '%U:%G %a' "$SB_P2/home/$(id -un)/.local/state")" = "$(id -un):$(id -gn) 755"
 
 rm -rf "$SB_A" "$SB_C" "$SB_D" "$SB_E" "$SB_F" "$SB_G" "$SB_G5" "$SB_G7" "$SB_G9" "$SB_G12" \
-    "$SB_I" "$SB_J" "$SB_J2" "$SB_L" "$SB_N" "$SB_P" "$SB_P2" "$TMP_SRC" "$M_DIR" "$INC_DIR"
+    "$SB_I" "$SB_J" "$SB_J2" "$SB_J3" "$SB_L" "$SB_N" "$SB_P" "$SB_P2" "$TMP_SRC" "$M_DIR" "$INC_DIR"
 
 printf '\n %-3s %-6s %s\n' "№" "статус" "проверка"
 printf ' %s\n' "------------------------------------------------------------"

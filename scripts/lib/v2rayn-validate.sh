@@ -99,7 +99,7 @@ validate_sudoers_file() {
     return 0
 }
 
-# validate_unit_file FILE USER GROUP APP_DIR [USER_HOME]
+# validate_unit_file FILE USER GROUP APP_DIR [USER_HOME] [ALLOW_LEGACY_HOME]
 #   Allowlist ключей + точные значения критичных: ровно один ExecStart на
 #   $APP_DIR/bin/sing_box/sing-box, User/Group — целевой пользователь (НЕ root),
 #   NoNewPrivileges=yes, ровно две capabilities. Любой незнакомый ключ
@@ -112,9 +112,16 @@ validate_sudoers_file() {
 #   config.json приложения. Поэтому `%h`/`%u` отвергаются где угодно в [Service], а
 #   ExecStart/WorkingDirectory/ReadWritePaths сверяются с home целевого пользователя
 #   (getent; 5-й аргумент — если home уже вычислен вызывающим).
+#
+#   ALLOW_LEGACY_HOME=1 — ТОЛЬКО для восстановления бэкапа (uninstall.sh): бэкап может
+#   содержать unit до-W12-F с `%h`. Такой файл возвращается в /etc как «состояние ДО
+#   установки» (иначе откат невозможен), при этом структурные проверки безопасности
+#   (allowlist, User≠root, capabilities, один ExecStart на $APP_DIR/sing-box) остаются,
+#   а сверка путей пропускается. Новые установки из дистрибутива его по-прежнему не примут.
 validate_unit_file() {
     local file=$1 user=$2 group=$3 app_dir=$4
     local user_home=${5-}
+    local allow_legacy=${6:-0}
     local line section kv key value allowed
     local n_exec=0 n_user=0 n_group=0 n_nnp=0 n_ambient=0 n_bounding=0 n_type=0
     local -A seen=()
@@ -161,7 +168,8 @@ validate_unit_file() {
         [[ $section == Service ]] || continue
         # W12-F: `%h`/`%u` в system-юните — home/имя менеджера (root), а не User=.
         # Такой unit установился бы синтаксически валидным и умер на 226/NAMESPACE.
-        if [[ $value == *'%h'* || $value == *'%u'* ]]; then
+        # ALLOW_LEGACY_HOME=1 — только путь восстановления бэкапа (см. заголовок).
+        if [[ $allow_legacy != 1 ]] && [[ $value == *'%h'* || $value == *'%u'* ]]; then
             printf 'unit: %s=%s содержит %%h/%%u — в system-юните это home/имя менеджера (root), а не %s (systemd.unit(5); systemd#12389): служба падает 226/NAMESPACE. Нужен абсолютный путь %s\n' \
                 "$key" "$value" "$user" "$user_home" >&2
             return 1
@@ -199,20 +207,32 @@ validate_unit_file() {
                 n_exec=$((n_exec + 1))
                 [[ $value == "$app_dir/bin/sing_box/sing-box "* ]] \
                     || { printf 'unit: ExecStart=%s — не %s/bin/sing_box/sing-box (R-02)\n' "$value" "$app_dir" >&2; return 1; }
-                # W12-F: конфиг — ровно $data_root/binConfigs/config.json (абсолютный путь).
-                [[ " $value " == *" -c $data_root/binConfigs/config.json "* ]] \
-                    || { printf 'unit: ExecStart не читает config.json приложения (%s/binConfigs/config.json): %s\n' "$data_root" "$value" >&2; return 1; }
+                if [[ $allow_legacy == 1 ]]; then
+                    # Бэкап до-W12-F: допускаем историческую форму с `%h` (восстановление
+                    # состояния ДО установки), но бинарник всё равно только из $APP_DIR.
+                    [[ " $value " == *" -c $data_root/binConfigs/config.json "* \
+                       || " $value " == *" -c %h/.local/share/v2rayN-Liberty/binConfigs/config.json "* ]] \
+                        || { printf 'unit: ExecStart не читает config.json приложения (%s/binConfigs/config.json): %s\n' "$data_root" "$value" >&2; return 1; }
+                else
+                    # W12-F: конфиг — ровно $data_root/binConfigs/config.json (абсолютный путь).
+                    [[ " $value " == *" -c $data_root/binConfigs/config.json "* ]] \
+                        || { printf 'unit: ExecStart не читает config.json приложения (%s/binConfigs/config.json): %s\n' "$data_root" "$value" >&2; return 1; }
+                fi
                 ;;
             WorkingDirectory)
-                [[ $value == "-$data_root/binConfigs" ]] \
-                    || { printf 'unit: WorkingDirectory=%s — ожидалось -%s/binConfigs\n' "$value" "$data_root" >&2; return 1; }
+                if [[ $allow_legacy != 1 ]]; then
+                    [[ $value == "-$data_root/binConfigs" ]] \
+                        || { printf 'unit: WorkingDirectory=%s — ожидалось -%s/binConfigs\n' "$value" "$data_root" >&2; return 1; }
+                fi
                 ;;
             ReadWritePaths)
                 # A-07-style `-`: пока каталога данных нет (чистая установка без seeding,
                 # первый запуск приложения ещё не был), systemd игнорирует путь вместо
                 # 226/NAMESPACE (systemd.exec).
-                [[ $value == "-$data_root" ]] \
-                    || { printf 'unit: ReadWritePaths=%s — ожидалось -%s (A-18)\n' "$value" "$data_root" >&2; return 1; }
+                if [[ $allow_legacy != 1 ]]; then
+                    [[ $value == "-$data_root" ]] \
+                        || { printf 'unit: ReadWritePaths=%s — ожидалось -%s (A-18)\n' "$value" "$data_root" >&2; return 1; }
+                fi
                 ;;
         esac
         if ((${seen[$key]} > 1)); then

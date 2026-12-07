@@ -314,8 +314,13 @@ validate_restored_file() {
         etc/systemd/system/*)
             unit_user=$(sed -n 's/^User=//p' "$src" | head -n 1)
             unit_group=$(sed -n 's/^Group=//p' "$src" | head -n 1)
+            # W12-F: бэкап может содержать unit до-W12-F с `%h` — это «состояние ДО
+            # установки», и откат обязан его вернуть. Структурные проверки (allowlist,
+            # User≠root, capabilities, ExecStart → $APP_DIR/sing-box) остаются; сверка
+            # путей с home пропускается (6-й аргумент ALLOW_LEGACY_HOME=1), 5-й пуст —
+            # home вычислится через getent по User= из самого бэкапа.
             validate_unit_file "$src" "${unit_user:-$TARGET_USER}" \
-                "${unit_group:-$TARGET_GROUP}" "$APP_DIR"
+                "${unit_group:-$TARGET_GROUP}" "$APP_DIR" "" 1
             ;;
         *) return 0 ;;
     esac
