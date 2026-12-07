@@ -60,9 +60,12 @@ NoNewPrivileges=yes
 # for it), so /usr, /boot, /etc and the rest of $HOME can be read-only for the service.
 # W12-F: literal path (no `%h`) — the mount namespace is set up with the manager's home
 # otherwise, and systemd dies with 226/NAMESPACE before sing-box is executed.
+# A-07-style prefix `-`: ReadWritePaths is ignored while the path does not exist (systemd.exec).
+# The directory is created either by install.sh (SRS seeding) or by the first app run, so
+# `enable --now` / a start before the first app launch must not die on mount namespacing.
 ProtectSystem=full
 ProtectHome=read-only
-ReadWritePaths=/home/egsha/.local/share/v2rayN-Liberty
+ReadWritePaths=-/home/egsha/.local/share/v2rayN-Liberty
 PrivateTmp=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

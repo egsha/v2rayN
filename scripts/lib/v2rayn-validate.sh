@@ -208,8 +208,11 @@ validate_unit_file() {
                     || { printf 'unit: WorkingDirectory=%s — ожидалось -%s/binConfigs\n' "$value" "$data_root" >&2; return 1; }
                 ;;
             ReadWritePaths)
-                [[ $value == "$data_root" ]] \
-                    || { printf 'unit: ReadWritePaths=%s — ожидалось %s (A-18)\n' "$value" "$data_root" >&2; return 1; }
+                # A-07-style `-`: пока каталога данных нет (чистая установка без seeding,
+                # первый запуск приложения ещё не был), systemd игнорирует путь вместо
+                # 226/NAMESPACE (systemd.exec).
+                [[ $value == "-$data_root" ]] \
+                    || { printf 'unit: ReadWritePaths=%s — ожидалось -%s (A-18)\n' "$value" "$data_root" >&2; return 1; }
                 ;;
         esac
         if ((${seen[$key]} > 1)); then

@@ -130,7 +130,9 @@ systemd#12389). С `%h` установленный unit получал `WorkingD
 
 * в `packaging/v2rayn-core.service` все три пути — абсолютные, шаблонизации при установке нет;
   установленный unit **побайтово равен** дистрибутивному (это проверяет и `install.sh`, и
-  `install-sandbox-test.sh` шагом A2);
+  `install-sandbox-test.sh` шагом A2). `WorkingDirectory=` и `ReadWritePaths=` несут
+  A-07-префикс `-` (systemd.exec: путь игнорируется, пока его нет), поэтому холодный старт до
+  первого запуска приложения не падает на mount namespacing;
 * `scripts/lib/v2rayn-validate.sh::validate_unit_file` отвергает `%h`/`%u` в любой директиве
   `[Service]` и сверяет `ExecStart`/`WorkingDirectory`/`ReadWritePaths` с home целевого
   пользователя (`getent passwd`), так что «старый» unit с `%h` больше не установится от root;

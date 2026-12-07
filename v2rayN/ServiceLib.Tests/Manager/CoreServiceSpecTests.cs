@@ -239,7 +239,9 @@ public class CoreServiceSpecTests
         // A-07 (аудит W09): ведущий «-» — префикс systemd «отсутствие каталога не fatal»,
         // к самому пути он не относится. binConfigs создаёт приложение при первой записи.
         await lines.Contains($"WorkingDirectory=-{CoreServiceSpec.UnitWorkingDirectory}").Should().BeTrue();
-        await lines.Contains($"ReadWritePaths={CoreServiceSpec.UnitDataDirectory}").Should().BeTrue();
+        // A-07-стиль префикса «-» и для ReadWritePaths (systemd.exec): пока каталога данных
+        // нет, путь игнорируется, а не даёт 226/NAMESPACE на mount namespacing.
+        await lines.Contains($"ReadWritePaths=-{CoreServiceSpec.UnitDataDirectory}").Should().BeTrue();
         await lines.Contains("User=egsha").Should().BeTrue();
         await lines.Contains("Group=egsha").Should().BeTrue();
         await lines.Contains("Type=simple").Should().BeTrue();
