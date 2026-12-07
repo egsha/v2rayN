@@ -137,4 +137,33 @@ public class BestServerAutoSelectTests
         await decision.ClearManualPin.Should().BeTrue();
         await decision.ShouldApply.Should().BeFalse();
     }
+
+    [Test]
+    public async Task Decide_AfterManualSpeedtest_ManualPinIsRespected()
+    {
+        // G-15: ручной speed-тест из UI не перетирает ручную фиксацию — та же семантика, что startup/retest.
+        var decision = BestServerAutoSelect.Decide(new AutoSelectRequest(
+            TwoNodes(), "slow", "slow", true, ["fast", "slow"]));
+
+        await decision.ShouldApply.Should().BeFalse();
+        await decision.SkipReason.Should().BeEqualTo(EAutoSelectSkipReason.ManualChoice);
+    }
+
+    [Test]
+    public async Task Decide_AfterManualSpeedtest_WithoutPinPicksFastestNonRussian()
+    {
+        // G-15: без ручной фиксации тот же автовыбор, что и после обновления подписки: dl_mbps, затем ul_mbps.
+        var candidates = new[]
+        {
+            Node("ru-fast", 10, 500m, Geo("RU", "RU")),
+            Node("de-fast", 60, 120m, Geo("DE", "Germany")),
+            Node("fr-slow", 40, 80m, Geo("FR", "France")),
+        };
+
+        var decision = BestServerAutoSelect.Decide(new AutoSelectRequest(
+            candidates, "fr-slow", null, true, ["ru-fast", "de-fast", "fr-slow"]));
+
+        await decision.ShouldApply.Should().BeTrue();
+        await decision.SelectedIndexId.Should().BeEqualTo("de-fast");
+    }
 }

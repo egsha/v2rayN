@@ -892,7 +892,39 @@ public partial class ProfilesViewModel : MyReactiveObject
             });
             await Task.CompletedTask;
         });
-        _speedtestService?.RunLoop(actionType, lstSelected);
+
+        var run = _speedtestService.RunLoop(actionType, lstSelected);
+
+        // G-15: после РУЧНОГО speed-теста из UI — тот же автовыбор, что и после обновления подписки.
+        // Прогон не блокируем: автовыбор дожидается его завершения в фоне (свой try/catch внутри).
+        if (ManualSpeedtestAutoSelect.MeasuresThroughput(actionType))
+        {
+            _ = AutoSelectAfterManualSpeedtestAsync(run);
+        }
+    }
+
+    /// <summary>
+    ///     G-15: дождаться ручного speed-теста и применить R2-автовыбор (<c>trigger=manual-speedtest</c>).
+    ///     Прерванный прогон и ping-тесты автовыбор не запускают; ручная фиксация узла
+    ///     (<c>AutoSelectItem.ManualIndexId</c>) не перетирается — это решает
+    ///     <see cref="BestServerAutoSelect.Decide" />. Ошибки не выходят наружу.
+    /// </summary>
+    private static async Task AutoSelectAfterManualSpeedtestAsync(Task<SpeedtestRunResult> run)
+    {
+        try
+        {
+            var result = await run;
+            if (!ManualSpeedtestAutoSelect.ShouldAutoSelect(result))
+            {
+                return;
+            }
+
+            await BestServerAutoSelectRunner.TryRunAsync(ManualSpeedtestAutoSelect.Trigger);
+        }
+        catch (Exception ex)
+        {
+            Logging.SaveLog("ProfilesViewModel: manual speedtest auto-select failed", ex);
+        }
     }
 
     public void ServerSpeedtestStop()

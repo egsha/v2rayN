@@ -117,6 +117,13 @@ public static class AutoSelectTrigger
     /// <summary>Явная команда пользователя «автовыбор сейчас» (снимает ручную фиксацию).</summary>
     public const string Manual = "manual";
 
+    /// <summary>
+    ///     G-15: завершение РУЧНОГО speed-теста из UI (кнопки «Скорость»/«Mixed» в списке серверов) —
+    ///     тот же автовыбор, что и после обновления подписки, но со своим маркером в логе.
+    ///     Ручную фиксацию узла (<c>AutoSelectItem.ManualIndexId</c>) не перетирает (R2).
+    /// </summary>
+    public const string ManualSpeedtest = "manual-speedtest";
+
     /// <summary>Периодический ре-тест watchdog (R6): расписание, а не обновление подписки.</summary>
     public const string PeriodicRetest = "periodic-retest";
 }

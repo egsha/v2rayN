@@ -2,6 +2,13 @@ using ServiceLib.UdpTest;
 
 namespace ServiceLib.Services;
 
+/// <summary>
+///     Итог ручного прогона теста (G-15): чем закончился цикл — и можно ли по его результатам
+///     запускать автовыбор. <see cref="IsFinished" /> = прогон дошёл до конца (не Stop/Esc),
+///     <see cref="IsCancelled" /> = пользователь прервал.
+/// </summary>
+public sealed record SpeedtestRunResult(ESpeedActionType ActionType, int NodeCount, bool IsFinished, bool IsCancelled);
+
 public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateFunc,
     ISpeedtestIpInfoProbe? ipInfoProbe = null)
 {
@@ -14,7 +21,8 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
     private readonly int _speedTestPageSize = config.SpeedTestItem.SpeedTestPageSize ?? Global.SpeedTestPageSize;
     private readonly TimeSpan _delayInterval = TimeSpan.FromSeconds(config.SpeedTestItem.SpeedTestDelayInterval ?? 1);
 
-    public Task RunLoop(ESpeedActionType actionType, List<ProfileItem> selecteds, CancellationToken ct = default)
+    public Task<SpeedtestRunResult> RunLoop(ESpeedActionType actionType, List<ProfileItem> selecteds,
+        CancellationToken ct = default)
     {
         CancellationTokenSource runCts;
 
@@ -57,15 +65,21 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
         }
     }
 
-    private async Task RunLoopAsync(ESpeedActionType actionType, List<ProfileItem> selecteds, CancellationTokenSource runCts)
+    private async Task<SpeedtestRunResult> RunLoopAsync(ESpeedActionType actionType, List<ProfileItem> selecteds,
+        CancellationTokenSource runCts)
     {
+        var token = runCts.Token;
+        var finished = false;
         try
         {
-            await RunAsync(actionType, selecteds, runCts.Token);
+            await RunAsync(actionType, selecteds, token);
+            // RunAsync сам перехватывает отмену (кнопка Stop/Esc), поэтому «дошёл до конца»
+            // определяется по состоянию токена сразу после прогона — пока CTS ещё не освобождён.
+            finished = !token.IsCancellationRequested;
         }
         catch (OperationCanceledException) when (runCts.IsCancellationRequested)
         {
-            // Ignored
+            // Остановлен до входа в цикл: данных нет.
         }
         finally
         {
@@ -85,6 +99,9 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
 
             runCts.Dispose();
         }
+
+        // G-15: прогон, прерванный Stop/Esc, оставляет неполные данные — автовыбор по ним не запускаем.
+        return new SpeedtestRunResult(actionType, selecteds.Count, finished, !finished);
     }
 
     private async Task RunAsync(ESpeedActionType actionType, List<ProfileItem> selecteds, CancellationToken ct = default)
