@@ -23,6 +23,10 @@ public partial class ProfilesView : ReactiveUserControl<ProfilesViewModel>
         lstProfiles.SelectionChanged += lstProfiles_SelectionChanged;
         lstProfiles.DoubleTapped += LstProfiles_DoubleTapped;
         lstProfiles.Sorting += LstProfiles_Sorting;
+        // G-16: двойной клик по границе заголовка — авто-ширина столбца. Обработчик нужен даже если
+        // событие уже обработал Thumb-«гриппер» шаблона заголовка → handledEventsToo: true.
+        lstProfiles.AddHandler(PointerPressedEvent, LstProfiles_PointerPressed,
+            RoutingStrategies.Tunnel | RoutingStrategies.Bubble, true);
         SetupColumnHeaderContextMenu();
 
         this.WhenActivated(disposables =>
@@ -199,6 +203,13 @@ public partial class ProfilesView : ReactiveUserControl<ProfilesViewModel>
 
     private void LstProfiles_DoubleTapped(object? sender, TappedEventArgs e)
     {
+        // G-16: двойной клик по заголовку (в т.ч. по его правой границе) — это авто-ширина столбца,
+        // а не активация/редактирование выбранного сервера.
+        if ((e.Source as Visual)?.FindAncestorOfType<DataGridColumnHeader>() is not null)
+        {
+            return;
+        }
+
         var source = e.Source as Border;
         if (source?.Name == "HeaderBackground")
         {
@@ -213,6 +224,70 @@ public partial class ProfilesView : ReactiveUserControl<ProfilesViewModel>
         {
             ViewModel?.EditServerAsync();
         }
+    }
+
+    /// <summary>
+    ///     G-16: двойной клик ЛКМ по границе столбца (между заголовками) подгоняет ширину этого столбца
+    ///     под содержимое — заголовок + значения, как в Excel. Двойной клик выявляется по
+    ///     <see cref="PointerPressedEventArgs.ClickCount" /> (устойчиво к тому, что Thumb-«гриппер»
+    ///     шаблона заголовка забирает pointer сам).
+    /// </summary>
+    private void LstProfiles_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        try
+        {
+            if (e.ClickCount != 2)
+            {
+                return;
+            }
+
+            if (!e.GetCurrentPoint(lstProfiles).Properties.IsLeftButtonPressed)
+            {
+                return;
+            }
+
+            var header = (e.Source as Visual)?.FindAncestorOfType<DataGridColumnHeader>();
+            if (header?.OwningColumn is null)
+            {
+                return;
+            }
+
+            // Попадание именно в «границу»: правый край заголовка (равен границе столбца).
+            if (!ColumnWidthAutofit.IsOnRightBorder(e.GetPosition(header).X, header.Bounds.Width))
+            {
+                return;
+            }
+
+            e.Handled = true;
+            FitColumnToContent(header.OwningColumn);
+        }
+        catch (Exception ex)
+        {
+            Logging.SaveLog(_tag, ex);
+        }
+    }
+
+    /// <summary>
+    ///     G-16: ширина столбца = максимум по заголовку и значениям. Меряет сам <c>DataGrid</c>
+    ///     (ширина <c>Auto</c> складывает заголовок и все ячейки), затем результат фиксируется в пикселях —
+    ///     иначе столбец продолжал бы «дышать» при прокрутке, а ширина не сохранялась бы в UI-настройках.
+    /// </summary>
+    private void FitColumnToContent(DataGridColumn column)
+    {
+        column.Width = DataGridLength.Auto;
+        lstProfiles.UpdateLayout();
+
+        var width = ColumnWidthAutofit.NormalizeMeasured(column.ActualWidth);
+        if (width <= 0)
+        {
+            // Столбец вне области видимости/скрыт: остаётся Auto, ширину не выдумываем.
+            Logging.SaveLog($"{_tag}: autofit column {column.Tag} skipped (not measured)");
+            return;
+        }
+
+        column.Width = new DataGridLength(width);
+        lstProfiles.UpdateLayout();
+        Logging.SaveLog($"{_tag}: autofit column {column.Tag} → {width:0.#} px");
     }
 
     //private void LstProfiles_ColumnHeader_Click(object? sender, RoutedEventArgs e)
