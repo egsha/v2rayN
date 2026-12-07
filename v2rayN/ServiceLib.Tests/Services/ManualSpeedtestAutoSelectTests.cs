@@ -49,6 +49,16 @@ public class ManualSpeedtestAutoSelectTests
     }
 
     [Test]
+    public async Task FaultedSpeedRun_ShouldNotAutoSelect()
+    {
+        // RunAsync проглотил непредвиденное исключение: IsFinished=false, IsFaulted=true —
+        // данные неполные, автовыбор по ним запускать нельзя.
+        var result = new SpeedtestRunResult(ESpeedActionType.Mixedtest, 5, false, false, true);
+
+        await ManualSpeedtestAutoSelect.ShouldAutoSelect(result).Should().BeFalse();
+    }
+
+    [Test]
     public async Task Trigger_ShouldBeManualScopedAndKnown()
     {
         // Критерий G-15: в логе автовыбор виден как trigger=manual-*.

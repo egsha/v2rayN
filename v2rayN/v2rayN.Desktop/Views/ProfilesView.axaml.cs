@@ -25,8 +25,11 @@ public partial class ProfilesView : ReactiveUserControl<ProfilesViewModel>
         lstProfiles.Sorting += LstProfiles_Sorting;
         // G-16: двойной клик по границе заголовка — авто-ширина столбца. Обработчик нужен даже если
         // событие уже обработал Thumb-«гриппер» шаблона заголовка → handledEventsToo: true.
+        // Регистрируем ТОЛЬКО туннельную фазу: она идёт от корня к источнику, поэтому обработчик
+        // гарантированно видит клик раньше внутренних контролов заголовка и вызывается ровно один раз
+        // (Tunnel|Bubble + handledEventsToo давали двойной вызов FitColumnToContent).
         lstProfiles.AddHandler(PointerPressedEvent, LstProfiles_PointerPressed,
-            RoutingStrategies.Tunnel | RoutingStrategies.Bubble, true);
+            RoutingStrategies.Tunnel, true);
         SetupColumnHeaderContextMenu();
 
         this.WhenActivated(disposables =>

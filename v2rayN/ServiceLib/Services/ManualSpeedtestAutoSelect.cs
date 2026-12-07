@@ -13,7 +13,8 @@ namespace ServiceLib.Services;
 ///         поэтому ping-тесты его не запускают: после них у узлов нет ни download, ни upload, и «лучший»
 ///         был бы выбран по мусорным данным. Прерванный прогон (Stop/Esc) тоже не запускает: данные неполные —
 ///         ровно как у прерванного фонового прогона после обновления подписки
-///         (<see cref="SubscriptionSpeedtestTrigger" />).
+///         (<see cref="SubscriptionSpeedtestTrigger" />). Прогон с проглоченным исключением
+///         (<see cref="SpeedtestRunResult.IsFaulted" />) — тоже неполные данные.
 ///     </para>
 ///     <para>Чистая функция — тестируется без UI, БД и сети.</para>
 /// </summary>
@@ -28,5 +29,6 @@ public static class ManualSpeedtestAutoSelect
 
     /// <summary>Нужно ли применять автовыбор после завершения ручного прогона.</summary>
     public static bool ShouldAutoSelect(SpeedtestRunResult result)
-        => result is { IsFinished: true, IsCancelled: false } && MeasuresThroughput(result.ActionType);
+        => result is { IsFinished: true, IsCancelled: false, IsFaulted: false }
+           && MeasuresThroughput(result.ActionType);
 }

@@ -87,15 +87,40 @@ public class BestServerSelectorTests
     }
 
     [Test]
-    public async Task Select_UploadDoesNotAffectChoice()
+    public async Task Select_UploadDoesNotOverrideHigherDownload()
     {
-        // R2 требует download; upload — только для отчёта/UI.
+        // Первичный критерий — download; upload участвует только как тайбрейк при равном download.
         var selection = BestServerSelector.Select([
             Node("de", 40, 60m, Geo("DE", "Germany"), upload: 1m),
             Node("fr", 40, 50m, Geo("FR", "France"), upload: 99m),
         ]);
 
         await selection.IndexId.Should().BeEqualTo("de");
+    }
+
+    [Test]
+    public async Task Select_EqualDownload_PicksHigherUpload()
+    {
+        // ТЗ G-15: при равном download побеждает узел с большим upload (dl → ul → пинг → IndexId).
+        var selection = BestServerSelector.Select([
+            Node("low-ul", 10, 60m, Geo("DE", "Germany"), upload: 5m),
+            Node("high-ul", 90, 60m, Geo("SE", "Sweden"), upload: 40m),
+        ]);
+
+        await selection.IndexId.Should().BeEqualTo("high-ul");
+        await selection.Ranked[0].UploadMBps.Should().BeEqualTo(40m);
+    }
+
+    [Test]
+    public async Task Select_EqualDownloadAndUpload_PicksLowerPing()
+    {
+        // Полное равенство пропускной способности → следующий критерий — пинг.
+        var selection = BestServerSelector.Select([
+            Node("slow-ping", 180, 60m, Geo("SE", "Sweden"), upload: 10m),
+            Node("fast-ping", 25, 60m, Geo("PL", "Poland"), upload: 10m),
+        ]);
+
+        await selection.IndexId.Should().BeEqualTo("fast-ping");
     }
 
     // --- Сценарий 3: при равенстве throughput — меньший пинг. ---

@@ -4,10 +4,12 @@ namespace ServiceLib.Services;
 
 /// <summary>
 ///     Итог ручного прогона теста (G-15): чем закончился цикл — и можно ли по его результатам
-///     запускать автовыбор. <see cref="IsFinished" /> = прогон дошёл до конца (не Stop/Esc),
-///     <see cref="IsCancelled" /> = пользователь прервал.
+///     запускать автовыбор. <see cref="IsFinished" /> = прогон дошёл до конца без проглоченной
+///     ошибки (не Stop/Esc), <see cref="IsCancelled" /> = пользователь прервал,
+///     <see cref="IsFaulted" /> = <c>RunAsync</c> поймал непредвиденное исключение (данные неполные).
 /// </summary>
-public sealed record SpeedtestRunResult(ESpeedActionType ActionType, int NodeCount, bool IsFinished, bool IsCancelled);
+public sealed record SpeedtestRunResult(ESpeedActionType ActionType, int NodeCount, bool IsFinished,
+    bool IsCancelled, bool IsFaulted = false);
 
 public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateFunc,
     ISpeedtestIpInfoProbe? ipInfoProbe = null)
@@ -70,12 +72,15 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
     {
         var token = runCts.Token;
         var finished = false;
+        var faulted = false;
         try
         {
-            await RunAsync(actionType, selecteds, token);
             // RunAsync сам перехватывает отмену (кнопка Stop/Esc), поэтому «дошёл до конца»
             // определяется по состоянию токена сразу после прогона — пока CTS ещё не освобождён.
-            finished = !token.IsCancellationRequested;
+            // false = внутри проглочено непредвиденное исключение: данные неполные, автовыбор нельзя.
+            var runCompleted = await RunAsync(actionType, selecteds, token);
+            faulted = !runCompleted && !token.IsCancellationRequested;
+            finished = !token.IsCancellationRequested && !faulted;
         }
         catch (OperationCanceledException) when (runCts.IsCancellationRequested)
         {
@@ -101,16 +106,22 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
         }
 
         // G-15: прогон, прерванный Stop/Esc, оставляет неполные данные — автовыбор по ним не запускаем.
-        return new SpeedtestRunResult(actionType, selecteds.Count, finished, !finished);
+        // Прогон с проглоченной ошибкой (faulted) — тоже: IsFinished=false, IsFaulted=true.
+        return new SpeedtestRunResult(actionType, selecteds.Count, finished, token.IsCancellationRequested, faulted);
     }
 
-    private async Task RunAsync(ESpeedActionType actionType, List<ProfileItem> selecteds, CancellationToken ct = default)
+    /// <summary>
+    ///     Выполнить цикл теста. Возвращает <c>false</c>, если внутри проглочено непредвиденное
+    ///     исключение (данные неполные); отмена по токену — не ошибка, а штатный Stop/Esc.
+    /// </summary>
+    private async Task<bool> RunAsync(ESpeedActionType actionType, List<ProfileItem> selecteds, CancellationToken ct = default)
     {
-        var lstSelected = await GetClearItem(actionType, selecteds);
+        List<ServerTestItem> lstSelected = [];
         var completedIds = new ConcurrentDictionary<string, byte>();
 
         try
         {
+            lstSelected = await GetClearItem(actionType, selecteds);
             switch (actionType)
             {
                 case ESpeedActionType.Tcping:
@@ -145,7 +156,11 @@ public class SpeedtestService(Config config, Func<SpeedTestResult, Task> updateF
         {
             Logging.SaveLog(_tag, ex);
             _ = UpdateFunc("", ex.Message);
+            // G-15: данные прогона неполные — вызывающий не должен запускать автовыбор.
+            return false;
         }
+
+        return true;
     }
 
     private async Task<List<ServerTestItem>> GetClearItem(ESpeedActionType actionType, List<ProfileItem> selecteds)

@@ -8,7 +8,7 @@ namespace ServiceLib.Services;
 /// <param name="Remarks">Имя узла из подписки (второй источник признака страны).</param>
 /// <param name="DelayMs">Пинг, мс; <c>&lt;= 0</c> — узел не отвечает (невалиден).</param>
 /// <param name="DownloadMBps">Download, МБ/с (хранение, R-06).</param>
-/// <param name="UploadMBps">Upload, МБ/с — в выборе не участвует, нужен для отчёта/UI.</param>
+/// <param name="UploadMBps">Upload, МБ/с — тайбрейк при равном download (ТЗ G-15: dl → ul).</param>
 /// <param name="IpInfo">Строка гео-признака из IPAPI (<c>🇩🇪(Germany) 1.2.3.4</c>) или <c>none</c>.</param>
 public sealed record BestServerCandidate(
     string IndexId,
@@ -60,8 +60,9 @@ public sealed record BestServerSelection(
 ///         <item>(а) валидность — пинг <c>&gt; 0</c> (узел ответил);</item>
 ///         <item>(б) страна — не РФ и не «неизвестна» (<see cref="NodeCountryClassifier" />);</item>
 ///         <item>
-///             (в) максимум throughput по download; при равенстве — меньше пинг; при полном равенстве —
-///             стабильный порядок по <c>IndexId</c> (процедура воспроизводима побитово).
+///             (в) максимум throughput: download, при равенстве — upload; при полном равенстве
+///             скорости — меньше пинг, затем стабильный порядок по <c>IndexId</c>
+///             (процедура воспроизводима побитово).
 ///         </item>
 ///     </list>
 ///     Повторяемая процедура описана в <c>docs/reports/05-autoselect.md</c> §3.
@@ -128,7 +129,8 @@ public static class BestServerSelector
     }
 
     /// <summary>
-    ///     Порядок ранжирования: download по убыванию → пинг по возрастанию → <c>IndexId</c> по возрастанию.
+    ///     Порядок ранжирования: download по убыванию → upload по убыванию (тайбрейк, ТЗ G-15) →
+    ///     пинг по возрастанию → <c>IndexId</c> по возрастанию.
     ///     Последний критерий нужен только для детерминизма при полном равенстве метрик.
     /// </summary>
     private sealed class RankingComparer : IComparer<BestServerCandidate>
@@ -156,6 +158,12 @@ public static class BestServerSelector
             if (bySpeed != 0)
             {
                 return bySpeed;
+            }
+
+            var byUpload = y.UploadMBps.CompareTo(x.UploadMBps);
+            if (byUpload != 0)
+            {
+                return byUpload;
             }
 
             var byPing = x.DelayMs.CompareTo(y.DelayMs);

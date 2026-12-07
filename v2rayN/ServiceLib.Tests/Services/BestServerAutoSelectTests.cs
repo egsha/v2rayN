@@ -152,7 +152,8 @@ public class BestServerAutoSelectTests
     [Test]
     public async Task Decide_AfterManualSpeedtest_WithoutPinPicksFastestNonRussian()
     {
-        // G-15: без ручной фиксации тот же автовыбор, что и после обновления подписки: dl_mbps, затем ul_mbps.
+        // G-15: без ручной фиксации тот же автовыбор, что и после обновления подписки:
+        // dl_mbps ↓, при равенстве dl — ul_mbps ↓ (тайбрейк карточки), затем пинг/IndexId.
         var candidates = new[]
         {
             Node("ru-fast", 10, 500m, Geo("RU", "RU")),
