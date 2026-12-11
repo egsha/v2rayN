@@ -309,9 +309,25 @@ class Operations:
                 details=details,
             ) from exc
 
+        # W16 §6/§11: при включённом bypass эндпоинт отвечает applied="deferred_bypass":
+        # конфиг обновлён «в план», ядро намеренно НЕ поднимается. Требовать core_running
+        # в этом случае нельзя — иначе успешный select/routing откатывался бы
+        # (дефект, найденный живой верификацией W16-2).
+        deferred = str(applied.get("applied") or "") == "deferred_bypass"
+
         # Основная проверка: ядро живо + наружу есть связь (1 внешний запрос).
-        health = self._checker.check(require_core=True)
-        if health.ok:
+        health = self._checker.check(require_core=not deferred)
+        core_ok = health.ok
+        if deferred:
+            # Для deferred достаточно, что приложение живо: ядро остановлено by design (bypass).
+            core_ok = (health.local or {}).get("app_alive") is True
+        if core_ok:
+            message = None
+            if deferred:
+                message = ("bypass включён: конфиг обновлён «в план», ядро не поднималось "
+                           "(applied=deferred_bypass)")
+                if not health.ok:
+                    message += f"; связь наружу: {health.reason}"
             return OperationOutcome(
                 operation=operation,
                 ok=True,
@@ -320,7 +336,7 @@ class Operations:
                 data={**dict(applied), **(dict(extra or {}))},
                 snapshot=snapshot,
                 health=health,
-                message=None,
+                message=message,
             )
 
         rolled_back, rollback_data = rollback(snapshot, applied)

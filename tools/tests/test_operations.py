@@ -137,6 +137,65 @@ class OperationTests(unittest.TestCase):
         self.assertTrue(outcome.ok)
         self.assertEqual(probe.calls, 2)
 
+    # --- select/routing при включённом bypass (deferred_bypass) ----------
+
+    def test_select_deferred_bypass_is_success_without_core(self) -> None:
+        """W16 §6/§11: при bypass конфиг применяется «в план» — успех без core_running (W16-2 fix)."""
+        transport = support.FakeTransport(
+            select_result={"applied": "deferred_bypass", "changed": True, "downtime_ms": 0,
+                           "core_running": False},
+            health={"app_alive": True, "core_running": False, "service_active": False,
+                    "proxy_listening": False, "clash_api_reachable": False},
+        )
+        probe = support.FakeProbe([True, True])
+        operations = self._operations(transport, probe)
+
+        outcome = operations.select("profile-b")
+
+        self.assertTrue(outcome.ok, "deferred_bypass — это успех, а не health-провал")
+        self.assertEqual(outcome.applied, "deferred_bypass")
+        self.assertTrue(outcome.changed)
+        self.assertNotIn("restore", transport.calls,
+                         "deferred: откатывать нечего — ядро намеренно не поднималось")
+        self.assertIn("deferred_bypass", outcome.message or "")
+        self.assertEqual(probe.calls, 2, "baseline + проверка после apply")
+
+    def test_select_deferred_bypass_external_failure_still_applied(self) -> None:
+        """Прямая связь не подтвердилась — конфиг всё равно применён «в план», причина в message."""
+        transport = support.FakeTransport(
+            select_result={"applied": "deferred_bypass", "changed": True, "downtime_ms": 0},
+            health={"app_alive": True, "core_running": False, "service_active": False,
+                    "proxy_listening": False, "clash_api_reachable": False},
+        )
+        probe = support.FakeProbe([True, False])
+        operations = self._operations(transport, probe)
+
+        outcome = operations.select("profile-b")
+
+        self.assertTrue(outcome.ok)
+        self.assertEqual(outcome.applied, "deferred_bypass")
+        self.assertNotIn("restore", transport.calls)
+        self.assertIn("связь наружу", outcome.message or "")
+        health = outcome.health
+        assert health is not None  # для типизации; в проде health заполняется всегда
+        self.assertFalse(health.ok)
+
+    def test_select_deferred_bypass_dead_app_rolls_back(self) -> None:
+        """Приложение перестало отвечать — deferred не считается успехом, идёт штатный откат."""
+        transport = support.FakeTransport(
+            select_result={"applied": "deferred_bypass", "changed": True, "downtime_ms": 0},
+            health={"app_alive": False, "core_running": False, "service_active": False,
+                    "proxy_listening": False, "clash_api_reachable": False},
+        )
+        probe = support.FakeProbe([True])
+        operations = self._operations(transport, probe)
+
+        with self.assertRaises(HealthRolledBack) as caught:
+            operations.select("profile-b")
+
+        self.assertEqual(caught.exception.exit_code, 3)
+        self.assertEqual(transport.restore_args, [transport.snapshot()])
+
     # --- routing --------------------------------------------------------
 
     def test_routing_success(self) -> None:
