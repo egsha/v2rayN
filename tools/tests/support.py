@@ -54,6 +54,10 @@ class TempEnvironment:
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "PYTHONPATH": str(TOOLS_DIR),
             "LANG": "C.UTF-8",
+            # Дочерний python не должен писать __pycache__ в дерево дистрибутива:
+            # smoke.sh в dist-режиме проверяет дерево на «лишние файлы вне SHA256SUMS»
+            # (правило A-10), и любой .pyc там = FAIL (W16-6).
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
         env.update(extra)
         return env
