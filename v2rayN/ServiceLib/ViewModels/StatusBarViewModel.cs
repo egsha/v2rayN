@@ -10,6 +10,10 @@ public partial class StatusBarViewModel : MyReactiveObject
     private static readonly Lazy<StatusBarViewModel> _instance = new(() => new());
     public static StatusBarViewModel Instance => _instance.Value;
 
+    /// <summary>W16: защита от рекурсии — возврат <see cref="BypassEnabled" /> после ошибки не должен
+    /// снова запускать применение.</summary>
+    private bool _bypassApplying;
+
     public EventChannel<RxVoid> ReloadRequested { get; } = new();
     public EventChannel<RxVoid> AddServerViaScanRequested { get; } = new();
     public EventChannel<RxVoid> AddServerViaClipboardRequested { get; } = new();
@@ -85,6 +89,23 @@ public partial class StatusBarViewModel : MyReactiveObject
     [Reactive]
     public partial bool EnableTun { get; set; }
 
+    /// <summary>
+    ///     W16 §8: bypass — «весь VPN-трафик выключен» (ядро остановлено, TUN снят, трафик напрямую).
+    ///     Двусторонняя привязка к <c>ToggleSwitch</c>; работа выполняется в <see cref="DoToggleBypassAsync" />.
+    /// </summary>
+    [Reactive]
+    public partial bool BypassEnabled { get; set; }
+
+    /// <summary>Идёт применение bypass: переключатель disabled, UI не блокируется.</summary>
+    [Reactive]
+    public partial bool BypassBusy { get; set; }
+
+    /// <summary>Подпись/подсказка состояния bypass (в т.ч. текст ошибки).</summary>
+    [Reactive]
+    public partial string BypassHint { get; set; }
+
+    public ReactiveCommand<RxVoid, RxVoid> BypassToggleCmd { get; }
+
     [Reactive]
     public partial bool BlIsNonWindows { get; set; }
 
@@ -97,6 +118,11 @@ public partial class StatusBarViewModel : MyReactiveObject
         RunningServerToolTipText = GetRunningServerToolTipText("-");
         BlSystemProxyPacVisible = Utils.IsWindows();
         BlIsNonWindows = Utils.IsNonWindows();
+
+        // W16: начальное состояние bypass берём из файла состояния (единственный источник истины).
+        BypassManager.Instance.Refresh();
+        BypassEnabled = BypassManager.Instance.Enabled;
+        BypassHint = ResUI.TbBypassTip;
 
         if (_config.TunModeItem.EnableTun && AllowEnableTun())
         {
@@ -124,6 +150,17 @@ public partial class StatusBarViewModel : MyReactiveObject
 
         this.WhenAnyValue(x => x.EnableTun)
             .SubscribeAsync(async _ => await DoEnableTun());
+
+        // W16 §8: bypass всегда доступен и не блокируется спидтестами (никаких ожиданий в этом пути).
+        this.WhenAnyValue(x => x.BypassEnabled)
+            .SubscribeAsync(async _ => await DoToggleBypassAsync());
+
+        BypassToggleCmd = ReactiveCommand.CreateFromTask(async () =>
+        {
+            // Команда-обёртка для меню/горячих клавиш; фактическую работу делает наблюдатель выше.
+            BypassEnabled = !BypassEnabled;
+            await Task.CompletedTask;
+        });
 
         CopyProxyCmdToClipboardCmd = ReactiveCommand.CreateFromTask(async () =>
         {
@@ -411,6 +448,63 @@ public partial class StatusBarViewModel : MyReactiveObject
 
         await ConfigTextHandler.SaveConfig();
         ReloadRequested.Publish();
+    }
+
+    /// <summary>
+    ///     W16 §8: применить bypass по действию пользователя. Обработчик асинхронный (UI не блокируется),
+    ///     на время операции <see cref="BypassBusy" />; при ошибке свойство возвращается в фактическое
+    ///     состояние без рекурсии (флаг <see cref="_bypassApplying" />).
+    /// </summary>
+    private async Task DoToggleBypassAsync()
+    {
+        if (_bypassApplying)
+        {
+            return;
+        }
+
+        BypassManager.Instance.Refresh();
+        var actual = BypassManager.Instance.Enabled;
+        if (actual == BypassEnabled)
+        {
+            // Either the initial value from WhenAnyValue or a revert after an error — nothing to do.
+            return;
+        }
+
+        _bypassApplying = true;
+        BypassBusy = true;
+        try
+        {
+            var operation = BypassEnabled
+                ? await BypassManager.Instance.EnableAsync("user")
+                : await BypassManager.Instance.DisableAsync();
+
+            if (operation.Ok)
+            {
+                BypassHint = BypassEnabled ? ResUI.BypassOnResult : ResUI.BypassOffResult;
+                NoticeManager.Instance.Enqueue(string.IsNullOrWhiteSpace(operation.Message)
+                    ? BypassHint
+                    : operation.Message);
+            }
+            else
+            {
+                BypassHint = string.Format(ResUI.BypassFailed, operation.Message);
+                NoticeManager.Instance.Enqueue(BypassHint);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logging.SaveLog("Bypass: toggle failed", ex);
+            BypassHint = string.Format(ResUI.BypassFailed, ex.Message);
+            NoticeManager.Instance.Enqueue(BypassHint);
+        }
+        finally
+        {
+            BypassManager.Instance.Refresh();
+            // Возврат свойства в фактическое состояние — уже без повторного запуска (флаг ещё поднят).
+            BypassEnabled = BypassManager.Instance.Enabled;
+            BypassBusy = false;
+            _bypassApplying = false;
+        }
     }
 
     private bool AllowEnableTun()

@@ -3493,6 +3493,60 @@ namespace ServiceLib.Resx {
         }
         
         /// <summary>
+        ///   查找类似 Bypass: VPN is off 的本地化字符串。
+        /// </summary>
+        public static string TbBypassAs {
+            get {
+                return ResourceManager.GetString("TbBypassAs", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 All traffic goes directly 的本地化字符串。
+        /// </summary>
+        public static string TbBypassTip {
+            get {
+                return ResourceManager.GetString("TbBypassTip", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 VPN is off: core stopped 的本地化字符串。
+        /// </summary>
+        public static string BypassOnResult {
+            get {
+                return ResourceManager.GetString("BypassOnResult", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 VPN is back 的本地化字符串。
+        /// </summary>
+        public static string BypassOffResult {
+            get {
+                return ResourceManager.GetString("BypassOffResult", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 Bypass failed 的本地化字符串。
+        /// </summary>
+        public static string BypassFailed {
+            get {
+                return ResourceManager.GetString("BypassFailed", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   查找类似 Bypass is being applied 的本地化字符串。
+        /// </summary>
+        public static string BypassBusy {
+            get {
+                return ResourceManager.GetString("BypassBusy", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   查找类似 FakeIP 的本地化字符串。
         /// </summary>
         public static string TbFakeIP {

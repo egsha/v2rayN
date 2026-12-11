@@ -17,6 +17,12 @@ public static class IncidentEvent
 
     /// <summary>Периодический ре-тест всех серверов (R6) — не инцидент, но нужен W13.</summary>
     public const string Retest = "retest";
+
+    /// <summary>
+    ///     Bypass включён/выключен (W16 §9): не инцидент устойчивости, а смена режима. Пишется
+    ///     fail-safe'ом (<c>WatchdogItem.BypassOnExhausted</c>) и ручными командами из watchdog-контекста.
+    /// </summary>
+    public const string Bypass = "bypass";
 }
 
 /// <summary>

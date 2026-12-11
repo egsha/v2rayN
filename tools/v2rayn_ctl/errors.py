@@ -129,3 +129,47 @@ class ClashUnauthorized(ClashApiUnavailable):
     """Clash API отверг секрет (HTTP 401/403): дескриптор устарел или ядро со старым конфигом."""
 
     code = "clash_unauthorized"
+
+
+class BypassUnavailable(ControlUnavailable):
+    """Приложение живо (pid из дескриптора + ``/proc/<pid>/cmdline``), но эндпоинт не отвечает.
+
+    Bypass в этом состоянии небезопасен: остановленную службу может вернуть watchdog. Код 5 —
+    «ничего не делать» (docs/W16-CONTRACT.md §5.2).
+    """
+
+    code = "bypass_control_unavailable"
+
+
+class BypassDirectFailed(PreflightBlocked):
+    """Preflight ``bypass on``: прямой маршрут не работает — bypass не поможет, ничего не изменено (rc=4)."""
+
+    code = "bypass_direct_failed"
+
+
+class BypassStopFailed(CtlError):
+    """Не удалось остановить ядро/службу; состояние возвращено (rc=6)."""
+
+    exit_code = 6
+    code = "bypass_stop_failed"
+
+
+class BypassStartFailed(CtlError):
+    """Не удалось вернуть VPN (``bypass off``): ядро не поднялось, bypass включён снова (rc=6)."""
+
+    exit_code = 6
+    code = "bypass_start_failed"
+
+
+class BypassHealthRolledBack(CtlError):
+    """``bypass off``: health через туннель не прошёл — выполнен откат в bypass (rc=3)."""
+
+    exit_code = 3
+    code = "bypass_health_failed_rolled_back"
+
+
+class BypassRollbackFailed(CtlError):
+    """``bypass off``: откат не подтверждён — нужно ручное вмешательство (rc=7)."""
+
+    exit_code = 7
+    code = "bypass_rollback_failed"

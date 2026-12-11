@@ -40,6 +40,11 @@ public partial class App : Application
                 ControlEndpointManager.Instance.ReloadHandler = mainWindowViewModel.Reload;
                 _ = ControlEndpointManager.Instance.StartAsync();
 
+                // W16: bypass («выключить весь VPN-трафик») — тот же путь применения, что у UI,
+                // иначе bypass off поднимал бы ядро в обход единственного писателя (§2.8).
+                BypassManager.Instance.ReloadHandler = mainWindowViewModel.Reload;
+                BypassManager.Instance.Refresh();
+
                 // G-02/R6: исполнитель устойчивости — авто-реконнект, failover и периодические
                 // ре-тесты. Живёт в приложении (не внешний cron), действует только после провала
                 // health-check и идёт тем же путём рестарта ядра, что UI и control layer (F-7).

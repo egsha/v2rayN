@@ -47,6 +47,29 @@
                     Theme="{DynamicResource SimpleToggleSwitch}" />
             </StackPanel>
 
+            <!-- W16 §8: bypass — «весь VPN-трафик выключен». Красный акцент, доступен всегда
+                 (не скрывается и не блокируется спидтестами). Видим на Linux всегда. -->
+            <StackPanel
+                x:Name="spBypass"
+                Margin="{StaticResource MarginLr8}"
+                VerticalAlignment="Center"
+                DockPanel.Dock="Left"
+                Orientation="Horizontal">
+                <TextBlock
+                    Margin="{StaticResource MarginLr8}"
+                    VerticalAlignment="Center"
+                    FontWeight="SemiBold"
+                    Foreground="#C62828"
+                    Text="{x:Static resx:ResUI.TbBypassAs}"
+                    ToolTip.Tip="{x:Static resx:ResUI.TbBypassTip}" />
+                <ToggleSwitch
+                    x:Name="togBypass"
+                    Margin="{StaticResource Margin4}"
+                    HorizontalAlignment="Center"
+                    ToolTip.Tip="{x:Static resx:ResUI.TbBypassTip}"
+                    Theme="{DynamicResource SimpleToggleSwitch}" />
+            </StackPanel>
+
             <StackPanel
                 Margin="{StaticResource MarginLr8}"
                 VerticalAlignment="Center"

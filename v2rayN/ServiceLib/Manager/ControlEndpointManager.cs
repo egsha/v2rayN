@@ -150,7 +150,7 @@ public sealed class ControlEndpointManager
 
     #region HTTP routing
 
-    private async Task<ControlHttpResponse> HandleAsync(ControlHttpRequest request, CancellationToken ct)
+    internal async Task<ControlHttpResponse> HandleAsync(ControlHttpRequest request, CancellationToken ct)
     {
         var path = request.Path.TrimEnd('/');
         return (request.Method, path) switch
@@ -163,6 +163,8 @@ public sealed class ControlEndpointManager
             ("POST", "/ctl/v1/routing") => await HandleRoutingAsync(request.Body, ct),
             ("POST", "/ctl/v1/restore") => await HandleRestoreAsync(request.Body, ct),
             ("POST", "/ctl/v1/test") => await HandleTestAsync(request.Body, ct),
+            ("GET", "/ctl/v1/bypass") => ControlHttpResponse.Ok(await BypassManager.Instance.StatusAsync(false, ct)),
+            ("POST", "/ctl/v1/bypass") => await HandleBypassAsync(request.Body, ct),
             _ => ControlHttpResponse.Error(404, "not_found", $"unknown route {request.Method} {request.Path}"),
         };
     }
@@ -273,6 +275,13 @@ public sealed class ControlEndpointManager
             },
             // G-02/R6: состояние исполнителя устойчивости и путь журнала инцидентов (для W13).
             ["watchdog"] = WatchdogManager.Instance.BuildStatus(),
+            // W16 §5.1: блок bypass в общем статусе (без внешнего запроса — direct здесь null).
+            ["bypass"] = new JsonObject
+            {
+                ["enabled"] = BypassManager.Instance.Enabled,
+                ["since"] = BypassManager.Instance.ReadState().Since?.ToString("O"),
+                ["source"] = BypassManager.Instance.ReadState().Source,
+            },
         };
     }
 
@@ -439,21 +448,23 @@ public sealed class ControlEndpointManager
 
             var downtime = 0L;
             var reloadError = (string?)null;
+            var deferred = false;
             if (changed)
             {
-                var (ok, elapsedMs, error) = await ReloadAsync();
-                downtime = elapsedMs;
-                reloadError = error;
-                if (!ok)
+                var reloadOutcome = await ReloadAsync();
+                downtime = reloadOutcome.ElapsedMs;
+                reloadError = reloadOutcome.Error;
+                deferred = reloadOutcome.Deferred;
+                if (!reloadOutcome.Ok)
                 {
-                    return ControlHttpResponse.Error(503, "core_reload_failed", error ?? "core reload failed");
+                    return ControlHttpResponse.Error(503, "core_reload_failed", reloadError ?? "core reload failed");
                 }
             }
 
             var health = await BuildHealthAsync(ct);
             return ControlHttpResponse.Ok(new JsonObject
             {
-                ["applied"] = "restarted",
+                ["applied"] = deferred ? "deferred_bypass" : "restarted",
                 ["changed"] = changed,
                 ["profile_id"] = profileId,
                 ["remarks"] = profile.Remarks,
@@ -502,20 +513,24 @@ public sealed class ControlEndpointManager
                 }
             }
 
-            var (ok, elapsedMs, error) = changed ? await ReloadAsync() : (true, 0L, null);
-            if (!ok)
+            var reloadOutcome = changed
+                ? await ReloadAsync()
+                : new ReloadOutcome(true, 0L, null, false);
+            var deferred = reloadOutcome.Deferred;
+            if (!reloadOutcome.Ok)
             {
-                return ControlHttpResponse.Error(503, "core_reload_failed", error ?? "core reload failed");
+                return ControlHttpResponse.Error(503, "core_reload_failed",
+                    reloadOutcome.Error ?? "core reload failed");
             }
 
             var health = await BuildHealthAsync(ct);
             return ControlHttpResponse.Ok(new JsonObject
             {
-                ["applied"] = "restarted",
+                ["applied"] = deferred ? "deferred_bypass" : "restarted",
                 ["changed"] = changed,
                 ["routing_id"] = item.Id,
                 ["remarks"] = item.Remarks,
-                ["downtime_ms"] = elapsedMs,
+                ["downtime_ms"] = reloadOutcome.ElapsedMs,
                 ["core_running"] = health["core_running"]?.GetValue<bool>() == true,
             });
         }
@@ -582,11 +597,11 @@ public sealed class ControlEndpointManager
             var downtime = 0L;
             if (changed)
             {
-                var (ok, elapsedMs, error) = await ReloadAsync();
-                downtime = elapsedMs;
-                if (!ok)
+                var reloadOutcome = await ReloadAsync();
+                downtime = reloadOutcome.ElapsedMs;
+                if (!reloadOutcome.Ok)
                 {
-                    problems.Add(error ?? "core_reload_failed");
+                    problems.Add(reloadOutcome.Error ?? "core_reload_failed");
                 }
             }
 
@@ -608,12 +623,71 @@ public sealed class ControlEndpointManager
         }
     }
 
-    private async Task<(bool Ok, long ElapsedMs, string? Error)> ReloadAsync()
+    private async Task<ControlHttpResponse> HandleBypassAsync(JsonObject? body, CancellationToken ct)
     {
+        if (body is null)
+        {
+            return ControlHttpResponse.Error(400, "bad_request", "body with enabled=true|false is required");
+        }
+
+        // enabled обязателен (bool): иначе легко «включить по ошибке» — никакой эвристики (§5.1).
+        if (body["enabled"] is not JsonValue enabledValue || !enabledValue.TryGetValue<bool>(out var enabled))
+        {
+            return ControlHttpResponse.Error(400, "bad_request", "enabled (bool) is required");
+        }
+
+        var reason = BodyString(body, "reason") ?? "user";
+
+        // Тот же _mutationGate, что у select/routing: bypass не должен пересекаться с применениями конфига.
+        await _mutationGate.WaitAsync(ct);
+        try
+        {
+            var operation = enabled
+                ? await BypassManager.Instance.EnableAsync(reason, ct)
+                : await BypassManager.Instance.DisableAsync(ct);
+
+            if (operation.Ok)
+            {
+                if (operation.Message is not null)
+                {
+                    operation.Payload["message"] = operation.Message;
+                }
+                return ControlHttpResponse.Ok(operation.Payload);
+            }
+
+            var (status, code) = operation.Outcome switch
+            {
+                EBypassOutcome.DirectFailed => (409, "bypass_direct_failed"),
+                EBypassOutcome.StopFailed => (503, "bypass_stop_failed"),
+                EBypassOutcome.StartFailed => (503, "bypass_start_failed"),
+                EBypassOutcome.HealthFailedRolledBack => (503, "bypass_health_failed_rolled_back"),
+                EBypassOutcome.RollbackFailed => (503, "bypass_rollback_failed"),
+                _ => (500, "bypass_internal"),
+            };
+            return ControlHttpResponse.Error(status, code, operation.Message ?? code,
+                new JsonObject { ["details"] = operation.Payload.DeepClone() });
+        }
+        finally
+        {
+            _mutationGate.Release();
+        }
+    }
+
+    internal async Task<ReloadOutcome> ReloadAsync()
+    {
+        // W16 §6: при включённом bypass путь применения подавляется, но НЕ ошибкой: конфиг
+        // обновляется, ядро не поднимается, клиент видит applied="deferred_bypass".
+        if (BypassManager.Instance.IsSuppressingCore)
+        {
+            Logging.SaveLog($"{Tag}: Reload suppressed: bypass enabled");
+            return new ReloadOutcome(true, 0L, null, true);
+        }
+
         var handler = ReloadHandler;
         if (handler is null)
         {
-            return (false, 0, "main window is not initialized yet; retry after the app finishes startup");
+            return new ReloadOutcome(false, 0,
+                "main window is not initialized yet; retry after the app finishes startup", false);
         }
 
         var stopwatch = Stopwatch.StartNew();
@@ -621,13 +695,13 @@ public sealed class ControlEndpointManager
         {
             await handler();
             stopwatch.Stop();
-            return (true, stopwatch.ElapsedMilliseconds, null);
+            return new ReloadOutcome(true, stopwatch.ElapsedMilliseconds, null, false);
         }
         catch (Exception ex)
         {
             stopwatch.Stop();
             Logging.SaveLog($"{Tag}: reload failed", ex);
-            return (false, stopwatch.ElapsedMilliseconds, ex.Message);
+            return new ReloadOutcome(false, stopwatch.ElapsedMilliseconds, ex.Message, false);
         }
     }
 

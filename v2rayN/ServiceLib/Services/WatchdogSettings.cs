@@ -48,6 +48,12 @@ public sealed record WatchdogSettings
     /// <summary>Watchdog включён целиком.</summary>
     public bool Enabled { get; init; } = true;
 
+    /// <summary>
+    ///     W16 §9 fail-safe: при исчерпании попыток включить bypass (мёртвый TUN не держит трафик).
+    ///     Дефолт <c>false</c> — поведение меняется только по решению Слушателя.
+    /// </summary>
+    public bool BypassOnExhausted { get; init; }
+
     /// <summary>Пауза backoff перед действием с номером <paramref name="attempt" /> (1 — без паузы).</summary>
     public TimeSpan BackoffBefore(int attempt)
     {
@@ -91,6 +97,7 @@ public sealed record WatchdogSettings
             FailoverMaxNodes = failoverMaxNodes,
             RetestEnabled = item.IsRetestEnabled,
             RetestInterval = TimeSpan.FromMinutes(retestInterval),
+            BypassOnExhausted = item.IsBypassOnExhaustedEnabled,
         };
     }
 

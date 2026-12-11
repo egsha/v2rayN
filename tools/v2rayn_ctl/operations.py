@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .clash_api import ClashApiEndpoint, ClashApiLocator
+from .bypass import BypassResult, BypassService
 from .config import CtlConfig
 from .errors import (
     ApplyFailed,
@@ -34,6 +35,7 @@ from .errors import (
     HealthRolledBack,
     PreflightBlocked,
     RollbackFailed,
+    UsageError,
 )
 from .health import HealthChecker, HealthReport
 from .transport import (
@@ -132,6 +134,7 @@ class Operations:
         store: SnapshotStore | None = None,
         clash_factory: Callable[[ClashApiEndpoint], ClashApiClient] | None = None,
         clash_locator: ClashApiLocator | None = None,
+        bypass_service: BypassService | None = None,
     ) -> None:
         self._transport = transport
         self._checker = checker
@@ -142,6 +145,8 @@ class Operations:
         self._clash_locator = clash_locator or ClashApiLocator(
             config, status_reader=transport.status
         )
+        # W16: bypass — отдельный сервис (штатный режим через эндпоинт, иначе ctl-direct).
+        self._bypass = bypass_service or BypassService(config=config, transport=transport)
 
     # --- чтение ---------------------------------------------------------
 
@@ -158,6 +163,24 @@ class Operations:
 
     def health(self) -> HealthReport:
         return self._checker.check(require_core=True)
+
+    def bypass(self, action: str, *, dry_run: bool = False) -> BypassResult:
+        """W16: ``bypass on|off|status`` — one entry point for both CLI and MCP.
+
+        ``on``/``off`` идут через control-эндпоинт, если приложение живо; иначе — деградированный
+        режим (``sudo -n systemctl stop|start`` + проверки). Ошибки типизированы: коды возврата
+        описаны в ``docs/control.md`` §3 и в ``errors.py``.
+        """
+        if action == "on":
+            return self._bypass.on(dry_run=dry_run)
+        if action == "off":
+            return self._bypass.off(dry_run=dry_run)
+        if action == "status":
+            if dry_run:
+                # Как on/off: показываем план-форму (mode/app/state), сеть не трогаем.
+                return self._bypass.plan(action="status")
+            return BypassResult(data=self._bypass.status(probe=True))
+        raise UsageError(f"неизвестное действие bypass: {action} (on|off|status)")
 
     def clash_status(self) -> dict[str, Any]:
         """Диагностика канала Clash API: адрес/секрет из дескриптора + реальная проба ``/proxies``.

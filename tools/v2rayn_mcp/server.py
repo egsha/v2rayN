@@ -106,6 +106,24 @@ TOOLS: list[dict[str, Any]] = [
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
+    {
+        "name": "v2rayn_bypass",
+        "description": (
+            "Bypass: выключить весь VPN-трафик (on) / вернуть VPN (off) / статус (status). "
+            "on — остановить ядро и снять TUN, трафик идёт напрямую (обновить подписку, выбрать сервер); "
+            "off — поднять VPN и проверить связь через туннель; при провале — авто-откат в bypass. "
+            "Работает и при закрытом приложении (деградированный режим: systemctl stop/start через sudo -n)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["on", "off", "status"],
+                           "description": "on | off | status"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -164,6 +182,20 @@ def _call_tool(name: str, arguments: Mapping[str, Any] | None) -> dict[str, Any]
 
         if name == "v2rayn_clash":
             return _text({"ok": True, "operation": "clash", "data": operations.clash_status()})
+
+        if name == "v2rayn_bypass":
+            action = _require(args, "action")
+            if action not in {"on", "off", "status"}:
+                raise ValueError("action должен быть on|off|status")
+            result = operations.bypass(action)
+            payload: dict[str, Any] = {
+                "ok": True,
+                "operation": f"bypass {action}",
+                "data": result.data,
+            }
+            if result.warning:
+                payload["warning"] = result.warning
+            return _text(payload)
 
         raise ValueError(f"неизвестный tool: {name}")
     except CtlError as exc:

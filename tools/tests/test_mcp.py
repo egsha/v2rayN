@@ -71,6 +71,8 @@ timeout_s = 0.5
         self.assertEqual(names, [
             "v2rayn_status", "v2rayn_servers", "v2rayn_test",
             "v2rayn_select", "v2rayn_routing", "v2rayn_health", "v2rayn_clash",
+            # W16 §5.3: 8-й инструмент — bypass (on/off/status).
+            "v2rayn_bypass",
         ])
 
     def test_ping_and_unknown_method(self) -> None:
@@ -179,6 +181,8 @@ class McpThinnessTests(unittest.TestCase):
             "v2rayn_routing": "routing",
             "v2rayn_health": "health",
             "v2rayn_clash": "clash_status",
+            # W16 §5.3: тот же Operations.bypass, что у CLI (никакой дублирующей логики).
+            "v2rayn_bypass": "bypass",
         }
         tool_names = {tool["name"] for tool in mcp_server.TOOLS}
         self.assertEqual(tool_names, set(mapping))

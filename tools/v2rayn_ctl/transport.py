@@ -26,6 +26,11 @@ from typing import Any, Callable, Mapping
 from .config import CtlConfig
 from .errors import (
     ApplyFailed,
+    BypassDirectFailed,
+    BypassHealthRolledBack,
+    BypassRollbackFailed,
+    BypassStartFailed,
+    BypassStopFailed,
     ConfigError,
     ControlUnavailable,
     NotFoundError,
@@ -162,6 +167,14 @@ class ControlTransport:
              wait_seconds: int | None = None) -> dict[str, Any]:
         raise NotImplementedError
 
+    def bypass(self, *, enabled: bool, reason: str = "user") -> dict[str, Any]:
+        """POST /ctl/v1/bypass (W16 §5.1): включить/выключить весь VPN-трафик."""
+        raise NotImplementedError
+
+    def bypass_status(self) -> dict[str, Any]:
+        """GET /ctl/v1/bypass (W16 §5.1): статус bypass без внешнего запроса."""
+        raise NotImplementedError
+
     def close(self) -> None:
         return None
 
@@ -265,6 +278,13 @@ class HttpControlTransport(ControlTransport):
         timeout = (wait_seconds or self._config.test_timeout_s) + 15
         return self._request("POST", "/test", body, timeout=timeout)
 
+    def bypass(self, *, enabled: bool, reason: str = "user") -> dict[str, Any]:
+        # Остановка ядра может занимать до 15 с, старт — до 30 с (§4.1/§4.2): таймаут с запасом.
+        return self._request("POST", "/bypass", {"enabled": enabled, "reason": reason}, timeout=90)
+
+    def bypass_status(self) -> dict[str, Any]:
+        return self._request("GET", "/bypass", timeout=15)
+
 
 def _http_error_to_ctl(exc: urllib.error.HTTPError) -> Exception:
     """Преобразовать HTTP-ошибку эндпоинта в типизированную ошибку CLI."""
@@ -290,6 +310,17 @@ def _http_error_to_ctl(exc: urllib.error.HTTPError) -> Exception:
         )
     if exc.code == 403:
         return ControlUnavailable(f"эндпоинт запретил запрос: {message}", code="forbidden")
+    # W16 §5.1/§5.2: у bypass-ошибок свои коды возврата, а не generic apply_failed (rc=6 на всё).
+    if code == "bypass_direct_failed":
+        return BypassDirectFailed(message, code=code, details=details)
+    if code == "bypass_stop_failed":
+        return BypassStopFailed(message, code=code, details=details)
+    if code == "bypass_start_failed":
+        return BypassStartFailed(message, code=code, details=details)
+    if code == "bypass_health_failed_rolled_back":
+        return BypassHealthRolledBack(message, code=code, details=details)
+    if code == "bypass_rollback_failed":
+        return BypassRollbackFailed(message, code=code, details=details)
     if code == "core_reload_failed":
         return ApplyFailed(message, code=code, details=details)
     if exc.code == 404:

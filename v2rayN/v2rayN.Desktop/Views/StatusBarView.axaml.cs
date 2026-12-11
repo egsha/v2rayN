@@ -25,6 +25,14 @@ public partial class StatusBarView : ReactiveUserControl<StatusBarViewModel>
             this.OneWayBind(ViewModel, vm => vm.SpeedProxyDisplay, v => v.txtSpeedProxyDisplay.Text).DisposeWith(disposables);
             this.OneWayBind(ViewModel, vm => vm.SpeedDirectDisplay, v => v.txtSpeedDirectDisplay.Text).DisposeWith(disposables);
             this.Bind(ViewModel, vm => vm.EnableTun, v => v.togEnableTun.IsChecked).DisposeWith(disposables);
+            // W16 §8: два-сторонняя привязка bypass; busy гасит переключатель, но не весь UI.
+            this.Bind(ViewModel, vm => vm.BypassEnabled, v => v.togBypass.IsChecked).DisposeWith(disposables);
+            this.OneWayBind(ViewModel, vm => vm.BypassBusy, v => v.togBypass.IsEnabled,
+                busy => !busy).DisposeWith(disposables);
+            // Подсказка меняется вместе с состоянием (успех/ошибка) — attached-свойство, не биндинг полем.
+            this.WhenAnyValue(v => v.ViewModel.BypassHint)
+                .Subscribe(hint => ToolTip.SetTip(togBypass, hint))
+                .DisposeWith(disposables);
 
             this.Bind(ViewModel, vm => vm.SystemProxySelected, v => v.cmbSystemProxy.SelectedIndex).DisposeWith(disposables);
             this.Bind(ViewModel, vm => vm.SelectedRouting, v => v.cmbRoutings2.SelectedItem).DisposeWith(disposables);

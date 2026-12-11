@@ -168,6 +168,13 @@ public class CoreManager
         await CoreStop();
         await Task.Delay(100);
 
+        // W16 F1 (root cause 16a, docs/reports/16a-incident.md §3): direct-ядро поднимается на тех же
+        // портах (SOCKS + Clash API), что и служба. Если TUN выключен, а служба всё ещё активна
+        // (её поднял systemd, а не приложение), старый код стартовал второе ядро «поверх» и получал
+        // bind-конфликт: сеть оставалась в мёртвом TUN, а пользователь видел «VPN не отключается».
+        // Поэтому сначала гасим службу, и только потом поднимаем direct-ядро (или не поднимаем вовсе).
+        await StopForeignServiceForDirectLaunchAsync(mainContext);
+
         if (Utils.IsWindows() && (mainContext?.IsTunEnabled == true || preContext?.IsTunEnabled == true))
         {
             await Task.Delay(100);
@@ -288,6 +295,74 @@ public class CoreManager
         catch (Exception ex)
         {
             Logging.SaveLog(_tag, ex);
+        }
+    }
+
+    /// <summary>
+    ///     W16 F1: перед запуском <b>direct</b>-ядра (TUN выключен) гасит службу, если она активна.
+    ///     Раньше этого не делалось: служба, поднятая systemd до приложения, оставалась жить и держала
+    ///     порты ядра, а новое direct-ядро падало на bind — сеть оставалась в мёртвом TUN
+    ///     (root cause 16a, docs/reports/16a-incident.md §3). Поведение выхода приложения не меняется:
+    ///     если служба не «своя», закрытие приложения VPN по-прежнему не гасит.
+    /// </summary>
+    private async Task StopForeignServiceForDirectLaunchAsync(CoreConfigContext? context)
+    {
+        if (context is null)
+        {
+            return;
+        }
+
+        var controller = CoreServiceController.Instance;
+        if (!ShouldStopServiceForDirectLaunch(
+                isTunLaunch: context.IsTunEnabled,
+                isLinux: Utils.IsLinux(),
+                serviceInstalled: controller.IsInstalled(),
+                serviceActive: await SafeServiceActiveAsync(controller)))
+        {
+            return;
+        }
+
+        Logging.SaveLog($"{_tag}: TUN выключен, но {CoreServiceSpec.ServiceName} активна — " +
+                        "останавливаю службу перед запуском direct-ядра (W16 F1)");
+        var result = await controller.StopAsync();
+        if (!result.Success)
+        {
+            Logging.SaveLog($"{_tag}: не удалось остановить службу перед direct-запуском ({result.ExitCode}): {result.Output}");
+        }
+
+        // Ждём, пока система действительно отпустит порты: иначе direct-ядро получит тот же bind-конфликт.
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(15);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (!await SafeServiceActiveAsync(controller))
+            {
+                await UpdateFunc(false, $"служба {CoreServiceSpec.ServiceName} остановлена (TUN выключен, direct-режим)");
+                return;
+            }
+            await Task.Delay(250);
+        }
+
+        Logging.SaveLog($"{_tag}: служба не подтвердила остановку за 15 с — direct-ядро может не занять порт");
+    }
+
+    /// <summary>
+    ///     Чистое решение «нужно ли гасить службу перед direct-запуском» — вынесено отдельно, чтобы
+    ///     юнит-тесты проверяли правило, а не systemd.
+    /// </summary>
+    internal static bool ShouldStopServiceForDirectLaunch(bool isTunLaunch, bool isLinux,
+        bool serviceInstalled, bool serviceActive)
+        => !isTunLaunch && isLinux && serviceInstalled && serviceActive;
+
+    private static async Task<bool> SafeServiceActiveAsync(CoreServiceController controller)
+    {
+        try
+        {
+            return await controller.IsActiveAsync();
+        }
+        catch (Exception ex)
+        {
+            Logging.SaveLogDebug($"{_tag}: is-active не выполнен: {ex.Message}");
+            return false;
         }
     }
 

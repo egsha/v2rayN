@@ -243,9 +243,18 @@ public class WatchdogItem
     /// <summary>Интервал ре-тестов, минуты (дефолт 360 = 6 ч, рамки 15…10080).</summary>
     public int RetestIntervalMinutes { get; set; }
 
+    /// <summary>
+    ///     W16 §9: fail-safe — при исчерпании попыток восстановления (<c>exhausted</c>/<c>no_valid_node</c>)
+    ///     включить bypass, чтобы мёртвый TUN не держал трафик. Дефолт <c>false</c>: поведение меняется
+    ///     только по решению Слушателя (вопрос в отчёте W16).
+    /// </summary>
+    public bool? BypassOnExhausted { get; set; }
+
     public bool IsEnabled => Enabled ?? true;
 
     public bool IsRetestEnabled => RetestEnabled ?? true;
+
+    public bool IsBypassOnExhaustedEnabled => BypassOnExhausted ?? false;
 }
 
 public class RoutingBasicItem

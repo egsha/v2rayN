@@ -416,5 +416,8 @@ public sealed class ControlHttpServer : IDisposable
     }
 }
 
+/// <summary>Итог применения конфига через control-эндпоинт (W16: <c>Deferred</c> = подавлено bypass).</summary>
+internal readonly record struct ReloadOutcome(bool Ok, long ElapsedMs, string? Error, bool Deferred);
+
 /// <summary>Ошибка разбора HTTP-запроса: клиенту отвечаем 400, соединение закрываем.</summary>
 public sealed class ControlHttpFormatException(string message) : Exception(message);

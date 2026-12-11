@@ -352,6 +352,10 @@ public partial class MainWindowViewModel : MyReactiveObject
         await InitStepAsync("CoreManager", async () => await CoreManager.Instance.Init(_config, UpdateHandler));
         InitStep("TaskManager", () => TaskManager.Instance.RegUpdateTask(_config, UpdateTaskHandler));
 
+        // W16 §5.4/§6: если bypass включён (например, его включил CLI при мёртвом приложении) —
+        // ядро не поднимаем, а службу, успевшую стартовать от systemd, останавливаем.
+        await InitStepAsync("BypassStartup", async () => await BypassManager.Instance.EnsureStartupAsync());
+
         if (_config.GuiItem.EnableStatistics || _config.GuiItem.DisplayRealTimeSpeed)
         {
             await InitStepAsync("StatisticsManager",
@@ -750,6 +754,16 @@ public partial class MainWindowViewModel : MyReactiveObject
 
     public async Task Reload()
     {
+        // W16 §6: пока bypass включён, никакой путь не поднимает ядро/TUN. Ранний выход — до
+        // семафора, чтобы не занимать очередь: иначе пользовательские действия «повиснут» в
+        // _hasNextReloadJob и тумблер bypass нельзя будет нажать (дедлок с off).
+        // Снимает подавление только BypassManager.DisableAsync (transition-флаг AllowCoreStart).
+        if (BypassManager.Instance.IsSuppressingCore)
+        {
+            Logging.SaveLog("Reload suppressed: bypass enabled");
+            return;
+        }
+
         //If there are unfinished reload job, marked with next job.
         if (!await _reloadSemaphore.WaitAsync(0))
         {

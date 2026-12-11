@@ -942,6 +942,24 @@
   <data name="TbEnableTunAs" xml:space="preserve">
     <value>Включить TUN</value>
   </data>
+  <data name="TbBypassAs" xml:space="preserve">
+    <value>Bypass: VPN выключен</value>
+  </data>
+  <data name="TbBypassTip" xml:space="preserve">
+    <value>Весь трафик напрямую. Обновите подписку/выберите сервер и верните VPN.</value>
+  </data>
+  <data name="BypassOnResult" xml:space="preserve">
+    <value>VPN выключен: ядро остановлено, трафик идёт напрямую. Обновите подписку или выберите сервер, затем верните VPN.</value>
+  </data>
+  <data name="BypassOffResult" xml:space="preserve">
+    <value>VPN включён: ядро и TUN подняты, трафик идёт через туннель.</value>
+  </data>
+  <data name="BypassFailed" xml:space="preserve">
+    <value>Bypass не удался: {0}</value>
+  </data>
+  <data name="BypassBusy" xml:space="preserve">
+    <value>Bypass применяется…</value>
+  </data>
   <data name="TbSettingsNewPort4LAN" xml:space="preserve">
     <value>Новый порт для локальной сети</value>
   </data>

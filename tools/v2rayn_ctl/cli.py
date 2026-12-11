@@ -111,6 +111,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_command("clash", "диагностика Clash API: адрес/секрет из дескриптора + проба (без изменений)")
 
+    bypass = add_command("bypass", "выключить весь VPN-трафик (on) / вернуть VPN (off) / статус (status)")
+    bypass.add_argument("action", choices=["on", "off", "status"],
+                        help="on — остановить ядро/TUN и пустить трафик напрямую; "
+                             "off — вернуть VPN (Reload + health + откат при провале); "
+                             "status — только чтение")
+
     add_command("version", "версия CLI")
 
     return parser
@@ -276,6 +282,66 @@ def _format_outcome(outcome: OperationOutcome) -> str:
     return "\n".join(lines)
 
 
+def _format_bypass(action: str, data: dict[str, Any], warning: str | None = None) -> str:
+    """Человекочитаемый итог bypass: состояние, ядро/TUN, прямой путь, что делать дальше."""
+    bypass = data.get("bypass") or {}
+    core = data.get("core") or {}
+    tun = data.get("tun") or {}
+    direct = data.get("direct") or {}
+    tunnel = data.get("tunnel") or {}
+    enabled = bool(bypass.get("enabled"))
+
+    if action == "status":
+        head = ("bypass: ВКЛЮЧЁН — VPN выключен, трафик напрямую"
+                if enabled else "bypass: выключен — VPN работает штатно")
+    elif action == "on":
+        head = "bypass on: ВКЛЮЧЁН — ядро остановлено, трафик идёт напрямую"
+    else:
+        head = "bypass off: ВЫКЛЮЧЕН — VPN вернулся (ядро и TUN подняты)"
+
+    lines = [head]
+    if bypass.get("since"):
+        lines.append(f"  с {bypass.get('since')}, source={bypass.get('source')}, reason={bypass.get('reason')}")
+    lines.append(
+        f"  ядро: служба {'active' if core.get('service_active') else 'inactive'}, "
+        f"running={core.get('running')}, TUN={'есть' if tun.get('present') else 'нет'}"
+    )
+    if data.get("iface"):
+        lines.append(f"  интерфейс: {data['iface']}")
+    if direct:
+        lines.append(
+            f"  прямой интернет: {'OK' if direct.get('ok') else 'НЕТ'}"
+            + (f", IP {direct.get('exit_ip')}" if direct.get("exit_ip") else "")
+            + (f", DNS {'ok' if direct.get('dns_ok') else 'FAIL'}" if "dns_ok" in direct else "")
+            + (f" — {direct.get('error')}" if direct.get("error") else "")
+        )
+    if tunnel:
+        lines.append(
+            f"  через туннель: {'OK' if tunnel.get('ok') else 'НЕТ'}"
+            + (f", exit-IP {tunnel.get('exit_ip')}" if tunnel.get("exit_ip") else "")
+        )
+    lines.append(f"  режим: {data.get('mode') or 'app'}")
+    if action == "on":
+        lines.append("→ обновите подписку/выберите сервер и верните VPN: v2rayn-ctl bypass off")
+    elif action == "off":
+        lines.append("→ дальше: v2rayn-ctl health / v2rayn-ctl status")
+    if warning:
+        lines.append(f"! {warning}")
+    return "\n".join(lines)
+
+
+def _format_bypass_dry(action: str, data: dict[str, Any]) -> str:
+    lines = [
+        f"DRY-RUN bypass {action}: {data.get('mode')} (приложение "
+        f"{'живо' if (data.get('app') or {}).get('alive') else 'не запущено'})",
+        f"  файл состояния: {data.get('state_file')} (enabled={(data.get('state') or {}).get('enabled')})",
+    ]
+    for step in data.get("steps") or []:
+        lines.append(f"  · {step}")
+    lines.append("  ничего не изменено, сеть не использовалась")
+    return "\n".join(lines)
+
+
 def _format_dry_run(payload: dict[str, Any]) -> str:
     transport = payload.get("transport") or {}
     lines = [
@@ -312,6 +378,18 @@ def _emit_error(exc: CtlError, json_mode: bool, verbose: bool) -> None:
 
 def _run(args: argparse.Namespace, json_mode: bool) -> int:
     config = load_config(args.config)
+
+    # W16: у bypass свой план — он не «общий dry-run», а реальный список шагов без изменений.
+    if args.command == "bypass" and args.dry_run:
+        operations, transport = _make_operations(config)
+        try:
+            result = operations.bypass(args.action, dry_run=True)
+        finally:
+            transport.close()
+        payload = {"ok": True, "dry_run": True, "operation": f"bypass {args.action}",
+                   "data": result.data}
+        _emit(payload, json_mode, _format_bypass_dry(args.action, result.data))
+        return 0
 
     if args.dry_run:
         payload = _dry_run_payload(args, config)
@@ -369,6 +447,18 @@ def _run(args: argparse.Namespace, json_mode: bool) -> int:
         if command == "routing":
             outcome = operations.routing(args.profile)
             _emit(outcome.as_dict(), json_mode, _format_outcome(outcome))
+            return 0
+
+        if command == "bypass":
+            result = operations.bypass(args.action)
+            payload = {"ok": True, "operation": f"bypass {args.action}", "data": result.data}
+            if result.warning:
+                payload["warning"] = result.warning
+            _emit(payload, json_mode, _format_bypass(args.action, result.data, result.warning))
+            # rc=8: `on` выполнено, но прямой интернет/DNS не отвечает (bypass остаётся включён).
+            direct = result.data.get("direct")
+            if args.action == "on" and isinstance(direct, dict) and direct.get("ok") is False:
+                return 8
             return 0
 
         raise CtlError(f"неизвестная команда: {command}")

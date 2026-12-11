@@ -942,6 +942,24 @@
   <data name="TbEnableTunAs" xml:space="preserve">
     <value>Enable Tun</value>
   </data>
+  <data name="TbBypassAs" xml:space="preserve">
+    <value>Bypass: VPN is off</value>
+  </data>
+  <data name="TbBypassTip" xml:space="preserve">
+    <value>All traffic goes directly. Update the subscription / pick a server, then switch VPN back on.</value>
+  </data>
+  <data name="BypassOnResult" xml:space="preserve">
+    <value>VPN is off: core stopped, traffic goes directly. Update the subscription or pick a server, then turn VPN back on.</value>
+  </data>
+  <data name="BypassOffResult" xml:space="preserve">
+    <value>VPN is back: core and TUN are up, traffic goes through the tunnel.</value>
+  </data>
+  <data name="BypassFailed" xml:space="preserve">
+    <value>Bypass failed: {0}</value>
+  </data>
+  <data name="BypassBusy" xml:space="preserve">
+    <value>Bypass is being applied…</value>
+  </data>
   <data name="TbSettingsNewPort4LAN" xml:space="preserve">
     <value>New Port for LAN</value>
   </data>

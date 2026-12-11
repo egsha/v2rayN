@@ -134,6 +134,32 @@ public sealed class WatchdogManager
     /// <summary>Текущие параметры (из конфига, с рамками).</summary>
     public WatchdogSettings Settings => WatchdogSettings.FromConfig(ConfigTextHandler.Config.WatchdogItem);
 
+    /// <summary>
+    ///     W16 §2.9: дождаться завершения текущего тика (если recovery уже идёт) — <c>bypass on</c>
+    ///     обязан выставлять флаг до остановки ядра. Возвращает <c>false</c> по таймауту/отмене:
+    ///     вызывающий продолжает работу, потому что watchdog проверяет флаг перед каждым действием.
+    /// </summary>
+    public async Task<bool> WaitForTickIdleAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout);
+        try
+        {
+            await _tickGate.WaitAsync(cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        finally
+        {
+            // Семафор отпускается всегда: мы только проверяли простой, тик не запускали.
+            _tickGate.Release();
+        }
+
+        return true;
+    }
+
     /// <summary>Состояние для control-эндпоинта и диагностики.</summary>
     public JsonObject BuildStatus()
     {
@@ -152,6 +178,9 @@ public sealed class WatchdogManager
         {
             ["running"] = IsRunning,
             ["enabled"] = settings.Enabled,
+            // W16 §9: диагностика bypass — видно, почему watchdog молчит.
+            ["bypass"] = BypassManager.Instance.Enabled,
+            ["bypass_on_exhausted"] = settings.BypassOnExhausted,
             ["check_interval_s"] = (int)settings.CheckInterval.TotalSeconds,
             ["health_timeout_s"] = (int)settings.HealthTimeout.TotalSeconds,
             ["max_attempts"] = settings.MaxAttempts,
@@ -233,6 +262,15 @@ public sealed class WatchdogManager
             }
 
             var now = DateTimeOffset.UtcNow;
+
+            // W16 §9: при включённом bypass ни probe, ни recovery, ни ре-тест не запускаются —
+            // ядро выключено по команде пользователя, поднимать его нельзя (§6).
+            if (BypassManager.Instance.IsSuppressingCore)
+            {
+                return Record(new WatchdogTick(now, new WatchdogHealth(false, false, "bypass", false), 0,
+                    TimeSpan.Zero, "bypass"));
+            }
+
             if (_cooldown.IsActive(now))
             {
                 // Сеть недоступна, попытки исчерпаны — не повторяем и не засоряем журнал.
@@ -268,6 +306,8 @@ public sealed class WatchdogManager
                 if (!result.Recovered && result.Outcome == WatchdogRecoveryResult.OutcomeExhausted)
                 {
                     _cooldown.Start(DateTimeOffset.UtcNow, settings.CooldownAfterExhausted);
+                    // W16 §9 fail-safe (опция, дефолт false): мёртвый TUN не должен держать трафик.
+                    await TryFailSafeBypassAsync(health, settings, ct);
                 }
 
                 Logging.SaveLog($"{Tag}: unhealthy ({health.Detail}); recovery={result.Outcome} " +
@@ -292,6 +332,44 @@ public sealed class WatchdogManager
     {
         _lastTick = tick;
         return tick;
+    }
+
+    /// <summary>
+    ///     W16 §9 fail-safe: при исчерпании попыток (<c>exhausted</c>/<c>no_valid_node</c>) включить bypass,
+    ///     чтобы мёртвый TUN не держал весь трафик. Опция <see cref="WatchdogSettings.BypassOnExhausted" />
+    ///     по умолчанию <c>false</c> (решение Слушателя в отчёте W16). Не чаще одного раза за cooldown —
+    ///     вызов происходит только в ветке исчерпания, а она сама ограничена cooldown'ом.
+    /// </summary>
+    private async Task TryFailSafeBypassAsync(WatchdogHealth health, WatchdogSettings settings,
+        CancellationToken ct)
+    {
+        if (!settings.BypassOnExhausted || BypassManager.Instance.Enabled)
+        {
+            return;
+        }
+
+        try
+        {
+            Logging.SaveLog($"{Tag}: fail-safe bypass on (reason=exhausted, detail={health.Detail})");
+            var operation = await BypassManager.Instance.EnableAsync("exhausted", ct);
+            var journal = _journal ?? IncidentJournal.CreateDefault();
+            await journal.AppendAsync(new IncidentRecord
+            {
+                Ts = DateTimeOffset.UtcNow,
+                Event = IncidentEvent.Bypass,
+                Trigger = "watchdog",
+                Action = "bypass",
+                Result = operation.Ok ? "on" : "failed",
+                Error = operation.Ok ? null : operation.Outcome.ToString(),
+                Detail = $"exhausted: {health.Detail}; {operation.Message}",
+                CoreAlive = health.CoreAlive,
+                ExternalAlive = health.ExternalAlive,
+            }, ct);
+        }
+        catch (Exception ex)
+        {
+            Logging.SaveLog($"{Tag}: fail-safe bypass failed", ex);
+        }
     }
 
     /// <summary>
@@ -321,6 +399,12 @@ public sealed class WatchdogManager
     /// <summary>Периодический ре-тест всех серверов (W05) — фоном, без блокировки цикла проверок.</summary>
     private async Task MaybeRunRetestAsync(WatchdogSettings settings, CancellationToken ct)
     {
+        if (BypassManager.Instance.IsSuppressingCore)
+        {
+            // W16 §9: ре-тест при bypass не запускается вовсе (узлы тестируются отдельно, по команде).
+            return;
+        }
+
         if (!settings.RetestEnabled || _retestRunning || _recoveryActive || DateTimeOffset.UtcNow < _nextRetestAt)
         {
             return;
@@ -404,6 +488,14 @@ public sealed class WatchdogManager
             if (handler is null)
             {
                 return WatchdogActionResult.Failure("main window is not initialized yet");
+            }
+
+            // W16 §2.9/§6: флаг проверяется ПЕРЕД КАЖДЫМ действием recovery, а не только на входе в тик.
+            // Иначе watchdog поднимет ядро сразу после того, как «bypass on» его остановил.
+            if (BypassManager.Instance.IsSuppressingCore)
+            {
+                Logging.SaveLog($"{Tag}: recovery отменён — включён bypass ({(targetIndexId.IsNullOrEmpty() ? "reconnect" : "failover")})");
+                return WatchdogActionResult.Failure("bypass");
             }
 
             if (owner._cts is null || ct.IsCancellationRequested)

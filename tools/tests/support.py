@@ -169,12 +169,15 @@ class FakeTransport(ControlTransport):
         routing_result: Mapping[str, Any] | None = None,
         restore_result: Mapping[str, Any] | None = None,
         test_result: Mapping[str, Any] | None = None,
+        bypass_result: Mapping[str, Any] | None = None,
+        bypass_status: Mapping[str, Any] | None = None,
         failures: Mapping[str, Exception] | None = None,
     ) -> None:
         self.calls: list[str] = []
         self.select_args: list[str] = []
         self.restore_args: list[Mapping[str, Any]] = []
         self.test_args: list[dict[str, Any]] = []
+        self.bypass_args: list[dict[str, Any]] = []
         self._status = dict(status or {
             "current_profile": {"id": "profile-a", "remarks": "Узел A"},
             "clash_api": {"available": False, "reachable": False, "host": "127.0.0.1", "port": 0},
@@ -205,6 +208,25 @@ class FakeTransport(ControlTransport):
         self._test_result = dict(test_result or {
             "kind": "ping", "duration_ms": 10, "timed_out": False,
             "results": [{"id": "profile-a", "state": "ok", "delay_ms": 42}],
+        })
+        self._bypass_result = dict(bypass_result or {
+            "bypass": {"enabled": True, "since": "2026-12-11T09:15:00+03:00", "source": "app",
+                       "reason": "user"},
+            "mode": "app",
+            "changed": True,
+            "core": {"service_active": False, "running": False},
+            "tun": {"present": False},
+            "direct": {"ok": True, "exit_ip": "178.70.1.1", "dns_ok": True, "tun_present": False},
+            "downtime_ms": 812,
+            "rollback": {"attempted": False, "restored": None},
+        })
+        self._bypass_status = dict(bypass_status or {
+            "bypass": {"enabled": False, "since": None, "source": "app"},
+            "app_alive": True,
+            "core": {"service_active": True, "running": True, "app_core_type": None},
+            "tun": {"present": True},
+            "route": {"direct_default": False},
+            "direct": None,
         })
         self._failures = dict(failures or {})
 
@@ -256,6 +278,17 @@ class FakeTransport(ControlTransport):
         self.test_args.append({"ids": ids, "kind": kind, "wait_seconds": wait_seconds})
         self._fail("test")
         return dict(self._test_result)
+
+    def bypass(self, *, enabled: bool, reason: str = "user") -> dict[str, Any]:
+        self.calls.append("bypass")
+        self.bypass_args.append({"enabled": enabled, "reason": reason})
+        self._fail("bypass")
+        return dict(self._bypass_result)
+
+    def bypass_status(self) -> dict[str, Any]:
+        self.calls.append("bypass_status")
+        self._fail("bypass_status")
+        return dict(self._bypass_status)
 
 
 class FakeClashClient:
@@ -395,6 +428,26 @@ def default_ok_routes() -> dict[tuple[str, str], tuple[int, dict[str, Any]]]:
             "applied": "restarted", "changed": True, "downtime_ms": 400, "routing_id": "routing-auto",
         }}),
         ("POST", "/ctl/v1/restore"): (200, {"ok": True, "data": {"restored": True, "changed": True}}),
+        ("GET", "/ctl/v1/bypass"): (200, {"ok": True, "data": {
+            "bypass": {"enabled": False, "since": None, "source": "app"},
+            "app_alive": True,
+            "core": {"service_active": True, "running": True, "app_core_type": None},
+            "tun": {"present": True},
+            "route": {"direct_default": False},
+            "direct": None,
+        }}),
+        ("POST", "/ctl/v1/bypass"): (200, {"ok": True, "data": {
+            "bypass": {"enabled": True, "since": "2026-12-11T09:15:00+03:00", "source": "app",
+                       "reason": "user"},
+            "mode": "app",
+            "changed": True,
+            "core": {"service_active": False, "running": False},
+            "tun": {"present": False},
+            "direct": {"ok": True, "exit_ip": "178.70.1.1", "elapsed_ms": 240, "dns_ok": True,
+                       "tun_present": False},
+            "downtime_ms": 812,
+            "rollback": {"attempted": False, "restored": None},
+        }}),
     }
 
 

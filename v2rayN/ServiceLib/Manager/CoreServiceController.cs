@@ -361,6 +361,22 @@ public class CoreServiceController
         return result;
     }
 
+    /// <summary>
+    ///     Starts the unit without rewriting the config (W16 bypass rollback). <c>start</c> is one of the
+    ///     three verbs granted by <c>/etc/sudoers.d/90-v2rayn-liberty</c>, so no password is asked.
+    ///     The config file must already exist: this path is used to bring the core back after a failed
+    ///     <c>bypass on</c> or by <c>bypass off</c> when the app has no main window yet.
+    /// </summary>
+    public async Task<CoreServiceCommandResult> StartAsync()
+    {
+        var result = await RunAsync(CoreServiceSpec.SudoPath, CoreServiceSpec.BuildSudoSystemctlArgs("start"));
+        if (!result.Success)
+        {
+            Logging.SaveLog($"{_tag}: systemctl start {CoreServiceSpec.ServiceName} failed ({result.ExitCode}): {result.Output}");
+        }
+        return result;
+    }
+
     /// <summary>Reads the unit state without escalation; <c>is-active</c> needs no root.</summary>
     public async Task<ECoreServiceState> GetStateAsync()
     {
